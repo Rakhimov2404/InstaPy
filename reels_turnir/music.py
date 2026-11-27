@@ -1,5 +1,5 @@
 import numpy as np, wave
-SR=44100; DUR=18.5; N=int(SR*DUR)
+SR=44100; DUR=19.5; N=int(SR*DUR)
 L=np.zeros(N); Rr=np.zeros(N)
 rng=np.random.default_rng(7)
 def add(sig,t,gain=1.0,pan=0.0):

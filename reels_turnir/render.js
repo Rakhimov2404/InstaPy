@@ -1,7 +1,7 @@
 const { chromium } = require('playwright');
 const { spawn } = require('child_process');
 const path = require('path');
-const FPS = 30, DUR = 18.5;
+const FPS = 30, DUR = 19.5;
 (async () => {
   const mode = process.argv[2] || 'video';
   const browser = await chromium.launch({ args: ['--allow-file-access-from-files'] });
