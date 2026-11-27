@@ -1,0 +1,153 @@
+"""SQLite storage for packs (price list) and orders."""
+
+import sqlite3
+import time
+from contextlib import closing
+
+# Example price list, seeded on first run only. Edit it from the bot with
+# /setprice, /addpack and /delpack (admins only).
+DEFAULT_PACKS = [
+    ("100 💎", 100, 12000),
+    ("310 💎", 310, 36000),
+    ("520 💎", 520, 58000),
+    ("1060 💎", 1060, 115000),
+    ("2180 💎", 2180, 230000),
+    ("5600 💎", 5600, 580000),
+    ("Haftalik obuna", 0, 22000),
+    ("Oylik obuna", 0, 105000),
+]
+
+STATUS_LABELS = {
+    "pending": "⏳ To'lov tekshirilmoqda",
+    "paid": "✅ To'lov tasdiqlandi, almaz yuborilmoqda",
+    "done": "🎁 Yetkazildi",
+    "rejected": "❌ Rad etildi",
+}
+
+
+class DB:
+    def __init__(self, path: str):
+        self.path = path
+        with closing(self._conn()) as c, c:
+            c.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS packs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    diamonds INTEGER NOT NULL DEFAULT 0,
+                    price INTEGER NOT NULL,
+                    active INTEGER NOT NULL DEFAULT 1
+                );
+                CREATE TABLE IF NOT EXISTS orders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    username TEXT,
+                    pack_id INTEGER NOT NULL,
+                    pack_title TEXT NOT NULL,
+                    price INTEGER NOT NULL,
+                    ff_id TEXT NOT NULL,
+                    receipt_file_id TEXT,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                """
+            )
+            if c.execute("SELECT COUNT(*) FROM packs").fetchone()[0] == 0:
+                c.executemany(
+                    "INSERT INTO packs (title, diamonds, price) VALUES (?, ?, ?)",
+                    DEFAULT_PACKS,
+                )
+
+    def _conn(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    # ---- packs ----
+    def packs(self):
+        with closing(self._conn()) as c:
+            return c.execute(
+                "SELECT * FROM packs WHERE active = 1 ORDER BY price"
+            ).fetchall()
+
+    def pack(self, pack_id: int):
+        with closing(self._conn()) as c:
+            return c.execute(
+                "SELECT * FROM packs WHERE id = ? AND active = 1", (pack_id,)
+            ).fetchone()
+
+    def set_price(self, pack_id: int, price: int) -> bool:
+        with closing(self._conn()) as c, c:
+            cur = c.execute(
+                "UPDATE packs SET price = ? WHERE id = ? AND active = 1",
+                (price, pack_id),
+            )
+            return cur.rowcount > 0
+
+    def add_pack(self, title: str, diamonds: int, price: int) -> int:
+        with closing(self._conn()) as c, c:
+            cur = c.execute(
+                "INSERT INTO packs (title, diamonds, price) VALUES (?, ?, ?)",
+                (title, diamonds, price),
+            )
+            return cur.lastrowid
+
+    def delete_pack(self, pack_id: int) -> bool:
+        with closing(self._conn()) as c, c:
+            cur = c.execute(
+                "UPDATE packs SET active = 0 WHERE id = ? AND active = 1", (pack_id,)
+            )
+            return cur.rowcount > 0
+
+    # ---- orders ----
+    def create_order(self, user_id, username, pack, ff_id, receipt_file_id) -> int:
+        now = int(time.time())
+        with closing(self._conn()) as c, c:
+            cur = c.execute(
+                """INSERT INTO orders (user_id, username, pack_id, pack_title, price,
+                       ff_id, receipt_file_id, status, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
+                (user_id, username, pack["id"], pack["title"], pack["price"],
+                 ff_id, receipt_file_id, now, now),
+            )
+            return cur.lastrowid
+
+    def order(self, order_id: int):
+        with closing(self._conn()) as c:
+            return c.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+
+    def set_status(self, order_id: int, new: str, expected: tuple) -> bool:
+        """Change status only if the order is currently in one of `expected`.
+
+        Guards against two admins pressing buttons on the same order.
+        """
+        marks = ",".join("?" * len(expected))
+        with closing(self._conn()) as c, c:
+            cur = c.execute(
+                f"UPDATE orders SET status = ?, updated_at = ? "
+                f"WHERE id = ? AND status IN ({marks})",
+                (new, int(time.time()), order_id, *expected),
+            )
+            return cur.rowcount > 0
+
+    def user_orders(self, user_id: int, limit: int = 10):
+        with closing(self._conn()) as c:
+            return c.execute(
+                "SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+                (user_id, limit),
+            ).fetchall()
+
+    def open_orders(self):
+        with closing(self._conn()) as c:
+            return c.execute(
+                "SELECT * FROM orders WHERE status IN ('pending', 'paid') ORDER BY id"
+            ).fetchall()
+
+    def stats(self, since: int):
+        with closing(self._conn()) as c:
+            return c.execute(
+                "SELECT COUNT(*) AS n, COALESCE(SUM(price), 0) AS total "
+                "FROM orders WHERE status = 'done' AND updated_at >= ?",
+                (since,),
+            ).fetchone()

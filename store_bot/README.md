@@ -1,0 +1,46 @@
+# Rakhimov Store bot (Free Fire almaz)
+
+Telegram'da Free Fire almazlarini sotish uchun bot.
+
+## Mijoz uchun qanday ishlaydi
+1. **💎 Almaz sotib olish** tugmasini bosadi va paketni tanlaydi.
+2. Free Fire ID raqamini yuboradi.
+3. Bot karta raqami va summani ko'rsatadi. Mijoz to'lab, chek rasmini yuboradi.
+4. Admin to'lovni tasdiqlaydi, almazni yuboradi va **🎁 Almaz yuborildi** tugmasini bosadi.
+   Mijozga har bir bosqichda xabar boradi.
+
+Mijoz yana **💰 Narxlar**, **📦 Buyurtmalarim** va **📞 Aloqa** tugmalaridan foydalana oladi.
+
+## Admin uchun
+Har bir yangi buyurtma chek rasmi bilan adminga keladi. Rasm ostida tugmalar bo'ladi:
+- **✅ To'lov keldi** yoki **❌ Rad etish**
+- keyin **🎁 Almaz yuborildi**
+
+Admin buyruqlari:
+
+| Buyruq | Vazifasi |
+|---|---|
+| `/admin` | buyruqlar ro'yxati |
+| `/orders` | ochiq (tugallanmagan) buyurtmalar |
+| `/stats` | bugungi, oylik va jami savdo |
+| `/packs` | paketlar va ularning ID raqamlari |
+| `/setprice ID NARX` | narxni o'zgartirish |
+| `/addpack ALMAZ NARX [Nomi]` | yangi paket qo'shish |
+| `/delpack ID` | paketni o'chirish |
+
+Boshlang'ich narxlar faqat **namuna**. Ishga tushirgach, ularni `/setprice` bilan o'zingiznikiga moslang.
+
+## O'rnatish (Termux ichidagi Ubuntu yoki istalgan Linux server)
+```
+apt install -y python3 python3-venv git
+git clone -b claude/rc-configuration-u04hmr https://github.com/rakhimov2404/InstaPy.git
+cd InstaPy/store_bot
+python3 -m venv venv && . venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+nano .env        # BOT_TOKEN, ADMIN_IDS, CARD_NUMBER ni to'ldiring
+python bot.py
+```
+
+**Muhim:** bitta bot tokeni bilan bir vaqtda faqat bitta dastur ishlay oladi. Agar Claude'ning
+Telegram kanali shu tokenda ishlayotgan bo'lsa, Claude'ni boshqa botga o'tkazing.

@@ -1,0 +1,392 @@
+"""Rakhimov Store: Telegram bot for selling Free Fire diamonds.
+
+Flow: customer picks a pack -> sends Free Fire ID -> pays to the card ->
+sends a receipt photo -> admins approve/reject -> admin tops up and marks
+the order delivered -> customer is notified at every step.
+"""
+
+import asyncio
+import html
+import logging
+import os
+import time
+
+from aiogram import Bot, Dispatcher, F, Router
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
+from aiogram.filters import Command, CommandObject, CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    Message,
+    ReplyKeyboardMarkup,
+)
+from dotenv import load_dotenv
+
+from db import DB, STATUS_LABELS
+
+load_dotenv()
+
+BOT_TOKEN = os.environ["BOT_TOKEN"]
+ADMIN_IDS = {int(x) for x in os.environ["ADMIN_IDS"].replace(" ", "").split(",") if x}
+CARD_NUMBER = os.environ.get("CARD_NUMBER", "0000 0000 0000 0000")
+CARD_OWNER = os.environ.get("CARD_OWNER", "")
+SUPPORT = os.environ.get("SUPPORT_USERNAME", "")
+SHOP_NAME = os.environ.get("SHOP_NAME", "Rakhimov Store")
+DB_PATH = os.environ.get("DB_PATH", "store.db")
+
+db = DB(DB_PATH)
+router = Router()
+
+BTN_BUY = "💎 Almaz sotib olish"
+BTN_ORDERS = "📦 Buyurtmalarim"
+BTN_PRICES = "💰 Narxlar"
+BTN_HELP = "📞 Aloqa"
+BTN_CANCEL = "❌ Bekor qilish"
+
+MAIN_KB = ReplyKeyboardMarkup(
+    keyboard=[
+        [KeyboardButton(text=BTN_BUY)],
+        [KeyboardButton(text=BTN_PRICES), KeyboardButton(text=BTN_ORDERS)],
+        [KeyboardButton(text=BTN_HELP)],
+    ],
+    resize_keyboard=True,
+)
+CANCEL_KB = ReplyKeyboardMarkup(
+    keyboard=[[KeyboardButton(text=BTN_CANCEL)]], resize_keyboard=True
+)
+
+
+class Buy(StatesGroup):
+    ff_id = State()
+    receipt = State()
+
+
+def som(amount: int) -> str:
+    return f"{amount:,}".replace(",", " ") + " so'm"
+
+
+def esc(text) -> str:
+    return html.escape(str(text or ""))
+
+
+def is_admin(user_id: int) -> bool:
+    return user_id in ADMIN_IDS
+
+
+def packs_kb() -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text=f"{p['title']} — {som(p['price'])}",
+                              callback_data=f"pack:{p['id']}")]
+        for p in db.packs()
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def admin_kb(order_id: int, status: str) -> InlineKeyboardMarkup | None:
+    if status == "pending":
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ To'lov keldi", callback_data=f"ok:{order_id}"),
+            InlineKeyboardButton(text="❌ Rad etish", callback_data=f"no:{order_id}"),
+        ]])
+    if status == "paid":
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="🎁 Almaz yuborildi", callback_data=f"done:{order_id}"),
+        ]])
+    return None
+
+
+def order_text(o) -> str:
+    who = f"@{esc(o['username'])}" if o["username"] else f"id {o['user_id']}"
+    return (
+        f"🧾 <b>Buyurtma #{o['id']}</b>\n"
+        f"👤 Mijoz: {who} (<code>{o['user_id']}</code>)\n"
+        f"💎 Paket: {esc(o['pack_title'])}\n"
+        f"💰 Summa: {som(o['price'])}\n"
+        f"🎮 Free Fire ID: <code>{esc(o['ff_id'])}</code>\n"
+        f"📌 Holat: {STATUS_LABELS[o['status']]}"
+    )
+
+
+# ---------------- customer side ----------------
+
+@router.message(CommandStart())
+async def start(msg: Message, state: FSMContext):
+    await state.clear()
+    await msg.answer(
+        f"Assalomu alaykum! <b>{esc(SHOP_NAME)}</b>ga xush kelibsiz 👋\n\n"
+        "Bu yerda Free Fire almazlarini tez va xavfsiz sotib olishingiz mumkin.\n"
+        "Pastdagi tugmalardan foydalaning 👇",
+        reply_markup=MAIN_KB,
+    )
+
+
+@router.message(F.text == BTN_CANCEL)
+async def cancel(msg: Message, state: FSMContext):
+    await state.clear()
+    await msg.answer("Bekor qilindi.", reply_markup=MAIN_KB)
+
+
+@router.message(F.text == BTN_PRICES)
+async def prices(msg: Message):
+    lines = [f"• {esc(p['title'])} — <b>{som(p['price'])}</b>" for p in db.packs()]
+    await msg.answer("💰 <b>Narxlar:</b>\n\n" + "\n".join(lines))
+
+
+@router.message(F.text == BTN_HELP)
+async def help_(msg: Message):
+    contact = f"@{esc(SUPPORT)}" if SUPPORT else "shu bot orqali"
+    await msg.answer(
+        "📞 Savollar bo'yicha: " + contact + "\n\n"
+        "Qanday ishlaydi:\n"
+        "1. Paketni tanlang\n"
+        "2. Free Fire ID'ingizni yuboring\n"
+        "3. Kartaga to'lang va chek rasmini yuboring\n"
+        "4. To'lov tasdiqlangach almaz akkauntingizga tushadi"
+    )
+
+
+@router.message(F.text == BTN_ORDERS)
+async def my_orders(msg: Message):
+    rows = db.user_orders(msg.from_user.id)
+    if not rows:
+        await msg.answer("Sizda hali buyurtmalar yo'q.")
+        return
+    lines = [
+        f"#{o['id']} · {esc(o['pack_title'])} · {som(o['price'])}\n   {STATUS_LABELS[o['status']]}"
+        for o in rows
+    ]
+    await msg.answer("📦 <b>Buyurtmalaringiz:</b>\n\n" + "\n\n".join(lines))
+
+
+@router.message(F.text == BTN_BUY)
+async def buy(msg: Message, state: FSMContext):
+    await state.clear()
+    await msg.answer("Kerakli paketni tanlang 👇", reply_markup=packs_kb())
+
+
+@router.callback_query(F.data.startswith("pack:"))
+async def pick_pack(cb: CallbackQuery, state: FSMContext):
+    pack = db.pack(int(cb.data.split(":")[1]))
+    if not pack:
+        await cb.answer("Bu paket endi mavjud emas", show_alert=True)
+        return
+    await state.set_state(Buy.ff_id)
+    await state.update_data(pack_id=pack["id"])
+    await cb.message.answer(
+        f"Tanlandi: <b>{esc(pack['title'])}</b> — {som(pack['price'])}\n\n"
+        "🎮 Free Fire <b>ID</b> raqamingizni yuboring (profilingizdagi raqam):",
+        reply_markup=CANCEL_KB,
+    )
+    await cb.answer()
+
+
+@router.message(Buy.ff_id)
+async def got_ff_id(msg: Message, state: FSMContext):
+    ff_id = (msg.text or "").strip().replace(" ", "")
+    if not (ff_id.isdigit() and 6 <= len(ff_id) <= 13):
+        await msg.answer("ID faqat raqamlardan iborat bo'lishi kerak (6–13 ta). Qaytadan yuboring:")
+        return
+    data = await state.get_data()
+    pack = db.pack(data["pack_id"])
+    if not pack:
+        await state.clear()
+        await msg.answer("Paket topilmadi, qaytadan tanlang.", reply_markup=MAIN_KB)
+        return
+    await state.update_data(ff_id=ff_id)
+    await state.set_state(Buy.receipt)
+    owner = f"\n👤 {esc(CARD_OWNER)}" if CARD_OWNER else ""
+    await msg.answer(
+        f"🧾 <b>Buyurtma:</b> {esc(pack['title'])}\n"
+        f"🎮 ID: <code>{ff_id}</code>\n"
+        f"💰 To'lov: <b>{som(pack['price'])}</b>\n\n"
+        f"💳 Karta: <code>{esc(CARD_NUMBER)}</code>{owner}\n\n"
+        "To'lovni amalga oshirib, <b>chek rasmini (skrinshot)</b> shu yerga yuboring 📸",
+        reply_markup=CANCEL_KB,
+    )
+
+
+@router.message(Buy.receipt, F.photo | F.document)
+async def got_receipt(msg: Message, state: FSMContext, bot: Bot):
+    data = await state.get_data()
+    pack = db.pack(data["pack_id"])
+    if not pack:
+        await state.clear()
+        await msg.answer("Paket topilmadi, qaytadan tanlang.", reply_markup=MAIN_KB)
+        return
+    is_photo = bool(msg.photo)
+    file_id = msg.photo[-1].file_id if is_photo else msg.document.file_id
+    order_id = db.create_order(
+        msg.from_user.id, msg.from_user.username, pack, data["ff_id"], file_id
+    )
+    await state.clear()
+    await msg.answer(
+        f"✅ Buyurtma <b>#{order_id}</b> qabul qilindi!\n"
+        "To'lov tekshirilgach almaz akkauntingizga tushadi. Odatda 5–30 daqiqa.",
+        reply_markup=MAIN_KB,
+    )
+    o = db.order(order_id)
+    for admin in ADMIN_IDS:
+        try:
+            send = bot.send_photo if is_photo else bot.send_document
+            await send(admin, file_id, caption=order_text(o),
+                       reply_markup=admin_kb(order_id, "pending"))
+        except Exception as e:  # admin blocked the bot, etc.
+            logging.warning("Could not notify admin %s: %s", admin, e)
+
+
+@router.message(Buy.receipt)
+async def receipt_not_photo(msg: Message):
+    await msg.answer("Iltimos, to'lov chekini <b>rasm</b> ko'rinishida yuboring 📸")
+
+
+# ---------------- admin side ----------------
+
+async def _change(cb: CallbackQuery, bot: Bot, new: str, expected: tuple, user_msg: str):
+    if not is_admin(cb.from_user.id):
+        await cb.answer("Ruxsat yo'q", show_alert=True)
+        return
+    order_id = int(cb.data.split(":")[1])
+    if not db.set_status(order_id, new, expected):
+        await cb.answer("Bu buyurtma allaqachon o'zgartirilgan", show_alert=True)
+        return
+    o = db.order(order_id)
+    await cb.message.edit_caption(caption=order_text(o), reply_markup=admin_kb(order_id, new))
+    try:
+        await bot.send_message(o["user_id"], user_msg.format(id=order_id))
+    except Exception as e:
+        logging.warning("Could not notify user %s: %s", o["user_id"], e)
+    await cb.answer("Saqlandi")
+
+
+@router.callback_query(F.data.startswith("ok:"))
+async def approve(cb: CallbackQuery, bot: Bot):
+    await _change(cb, bot, "paid", ("pending",),
+                  "✅ Buyurtma #{id}: to'lovingiz tasdiqlandi. Almaz tez orada tushadi!")
+
+
+@router.callback_query(F.data.startswith("no:"))
+async def reject(cb: CallbackQuery, bot: Bot):
+    contact = f" @{SUPPORT}" if SUPPORT else ""
+    await _change(cb, bot, "rejected", ("pending",),
+                  "❌ Buyurtma #{id}: to'lov topilmadi. Savol bo'lsa yozing:" + contact)
+
+
+@router.callback_query(F.data.startswith("done:"))
+async def delivered(cb: CallbackQuery, bot: Bot):
+    await _change(cb, bot, "done", ("paid",),
+                  "🎁 Buyurtma #{id}: almaz akkauntingizga yuborildi! Xaridingiz uchun rahmat 💎")
+
+
+@router.message(Command("orders"))
+async def admin_orders(msg: Message):
+    if not is_admin(msg.from_user.id):
+        return
+    rows = db.open_orders()
+    if not rows:
+        await msg.answer("Ochiq buyurtmalar yo'q ✅")
+        return
+    for o in rows:
+        await msg.answer(order_text(o), reply_markup=admin_kb(o["id"], o["status"]))
+
+
+@router.message(Command("stats"))
+async def admin_stats(msg: Message):
+    if not is_admin(msg.from_user.id):
+        return
+    now = time.time()
+    lt = time.localtime(now)
+    day_start = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)))
+    month_start = int(time.mktime((lt.tm_year, lt.tm_mon, 1, 0, 0, 0, 0, 0, -1)))
+    d, m, a = db.stats(day_start), db.stats(month_start), db.stats(0)
+    await msg.answer(
+        "📊 <b>Savdo (yetkazilgan buyurtmalar)</b>\n\n"
+        f"Bugun: {d['n']} ta — {som(d['total'])}\n"
+        f"Shu oy: {m['n']} ta — {som(m['total'])}\n"
+        f"Jami: {a['n']} ta — {som(a['total'])}"
+    )
+
+
+@router.message(Command("packs"))
+async def admin_packs(msg: Message):
+    if not is_admin(msg.from_user.id):
+        return
+    lines = [f"<code>{p['id']}</code> · {esc(p['title'])} — {som(p['price'])}" for p in db.packs()]
+    await msg.answer(
+        "📋 <b>Paketlar</b> (chapdagi raqam — ID):\n\n" + "\n".join(lines) + "\n\n"
+        "Narxni o'zgartirish: <code>/setprice ID NARX</code>\n"
+        "Qo'shish: <code>/addpack ALMAZ NARX</code> yoki <code>/addpack ALMAZ NARX Nomi</code>\n"
+        "O'chirish: <code>/delpack ID</code>"
+    )
+
+
+@router.message(Command("setprice"))
+async def admin_setprice(msg: Message, command: CommandObject):
+    if not is_admin(msg.from_user.id):
+        return
+    try:
+        pack_id, price = (int(x) for x in (command.args or "").split())
+    except ValueError:
+        await msg.answer("Format: <code>/setprice ID NARX</code>, masalan <code>/setprice 1 13000</code>")
+        return
+    ok = db.set_price(pack_id, price)
+    await msg.answer(f"✅ Narx yangilandi: {som(price)}" if ok else "Bunday paket yo'q")
+
+
+@router.message(Command("addpack"))
+async def admin_addpack(msg: Message, command: CommandObject):
+    if not is_admin(msg.from_user.id):
+        return
+    parts = (command.args or "").split(maxsplit=2)
+    try:
+        diamonds, price = int(parts[0]), int(parts[1])
+    except (IndexError, ValueError):
+        await msg.answer("Format: <code>/addpack ALMAZ NARX [Nomi]</code>, masalan <code>/addpack 210 25000</code>")
+        return
+    title = parts[2] if len(parts) > 2 else f"{diamonds} 💎"
+    pack_id = db.add_pack(title, diamonds, price)
+    await msg.answer(f"✅ Qo'shildi: <code>{pack_id}</code> · {esc(title)} — {som(price)}")
+
+
+@router.message(Command("delpack"))
+async def admin_delpack(msg: Message, command: CommandObject):
+    if not is_admin(msg.from_user.id):
+        return
+    try:
+        pack_id = int((command.args or "").strip())
+    except ValueError:
+        await msg.answer("Format: <code>/delpack ID</code>")
+        return
+    await msg.answer("🗑 O'chirildi" if db.delete_pack(pack_id) else "Bunday paket yo'q")
+
+
+@router.message(Command("admin"))
+async def admin_help(msg: Message):
+    if not is_admin(msg.from_user.id):
+        return
+    await msg.answer(
+        "🛠 <b>Admin buyruqlari</b>\n\n"
+        "/orders — ochiq buyurtmalar\n"
+        "/stats — savdo statistikasi\n"
+        "/packs — paketlar va narxlar\n"
+        "/setprice ID NARX — narxni o'zgartirish\n"
+        "/addpack ALMAZ NARX [Nomi] — paket qo'shish\n"
+        "/delpack ID — paketni o'chirish"
+    )
+
+
+async def main():
+    logging.basicConfig(level=logging.INFO)
+    bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    dp = Dispatcher()
+    dp.include_router(router)
+    await bot.delete_webhook(drop_pending_updates=False)
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
