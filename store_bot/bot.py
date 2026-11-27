@@ -35,6 +35,8 @@ BOT_TOKEN = os.environ["BOT_TOKEN"]
 ADMIN_IDS = {int(x) for x in os.environ["ADMIN_IDS"].replace(" ", "").split(",") if x}
 CARD_NUMBER = os.environ.get("CARD_NUMBER", "0000 0000 0000 0000")
 CARD_OWNER = os.environ.get("CARD_OWNER", "")
+CARD_BANK = os.environ.get("CARD_BANK", "")
+CARD_PHONE = os.environ.get("CARD_PHONE", "")
 SUPPORT = os.environ.get("SUPPORT_USERNAME", "")
 SHOP_NAME = os.environ.get("SHOP_NAME", "Rakhimov Store")
 DB_PATH = os.environ.get("DB_PATH", "store.db")
@@ -199,13 +201,17 @@ async def got_ff_id(msg: Message, state: FSMContext):
         return
     await state.update_data(ff_id=ff_id)
     await state.set_state(Buy.receipt)
+    bank = f" ({esc(CARD_BANK)})" if CARD_BANK else ""
     owner = f"\n👤 {esc(CARD_OWNER)}" if CARD_OWNER else ""
+    phone = f"\n📱 Ulangan raqam: {esc(CARD_PHONE)}" if CARD_PHONE else ""
     await msg.answer(
         f"🧾 <b>Buyurtma:</b> {esc(pack['title'])}\n"
         f"🎮 ID: <code>{ff_id}</code>\n"
         f"💰 To'lov: <b>{som(pack['price'])}</b>\n\n"
-        f"💳 Karta: <code>{esc(CARD_NUMBER)}</code>{owner}\n\n"
-        "To'lovni amalga oshirib, <b>chek rasmini (skrinshot)</b> shu yerga yuboring 📸",
+        f"💳 Karta{bank}: <code>{esc(CARD_NUMBER)}</code>{owner}{phone}\n\n"
+        "To'lovni amalga oshirib, <b>chek rasmini (skrinshot)</b> shu yerga yuboring 📸\n"
+        "⚠️ Cheksiz to'lov qabul qilinmaydi. Pul o'tkazayotganda chek yoki video "
+        "olganingizga ishonch hosil qiling.",
         reply_markup=CANCEL_KB,
     )
 
