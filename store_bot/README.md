@@ -16,7 +16,14 @@ Har bir yangi buyurtma chek rasmi bilan adminga keladi. Rasm ostida tugmalar bo'
 - **✅ To'lov keldi** yoki **❌ Rad etish**
 - keyin **🎁 Almaz yuborildi**
 
-Admin buyruqlari:
+**🛠 Admin panel** tugmasi (faqat adminlarga ko'rinadi):
+- 📋 Ochiq buyurtmalar
+- 📊 Statistika (savdo, foydalanuvchilar soni)
+- 💰 Narxlarni boshqarish — paketni bosib narxini o'zgartirish yoki o'chirish
+- ➕ Yangi paket
+- 📢 Hammaga xabar yuborish (aksiya, yangilik)
+
+Xuddi shu ishlar buyruqlar bilan ham bajariladi:
 
 | Buyruq | Vazifasi |
 |---|---|

@@ -50,14 +50,16 @@ BTN_ORDERS = "📦 Buyurtmalarim"
 BTN_PRICES = "💰 Narxlar"
 BTN_HELP = "📞 Aloqa"
 BTN_CANCEL = "❌ Bekor qilish"
+BTN_ADMIN = "🛠 Admin panel"
 
-MAIN_KB = ReplyKeyboardMarkup(
-    keyboard=[
-        [KeyboardButton(text=BTN_BUY)],
-        [KeyboardButton(text=BTN_PRICES), KeyboardButton(text=BTN_ORDERS)],
-        [KeyboardButton(text=BTN_HELP)],
-    ],
-    resize_keyboard=True,
+_MAIN_ROWS = [
+    [KeyboardButton(text=BTN_BUY)],
+    [KeyboardButton(text=BTN_PRICES), KeyboardButton(text=BTN_ORDERS)],
+    [KeyboardButton(text=BTN_HELP)],
+]
+MAIN_KB = ReplyKeyboardMarkup(keyboard=_MAIN_ROWS, resize_keyboard=True)
+ADMIN_MAIN_KB = ReplyKeyboardMarkup(
+    keyboard=_MAIN_ROWS + [[KeyboardButton(text=BTN_ADMIN)]], resize_keyboard=True
 )
 CANCEL_KB = ReplyKeyboardMarkup(
     keyboard=[[KeyboardButton(text=BTN_CANCEL)]], resize_keyboard=True
@@ -67,6 +69,13 @@ CANCEL_KB = ReplyKeyboardMarkup(
 class Buy(StatesGroup):
     ff_id = State()
     receipt = State()
+
+
+class Admin(StatesGroup):
+    price = State()
+    new_title = State()
+    new_price = State()
+    broadcast = State()
 
 
 def som(amount: int) -> str:
@@ -79,6 +88,10 @@ def esc(text) -> str:
 
 def is_admin(user_id: int) -> bool:
     return user_id in ADMIN_IDS
+
+
+def main_kb(user_id: int) -> ReplyKeyboardMarkup:
+    return ADMIN_MAIN_KB if is_admin(user_id) else MAIN_KB
 
 
 def packs_kb() -> InlineKeyboardMarkup:
@@ -120,20 +133,21 @@ def order_text(o) -> str:
 @router.message(CommandStart())
 async def start(msg: Message, state: FSMContext):
     await state.clear()
+    db.touch_user(msg.from_user.id, msg.from_user.username)
     await msg.answer(
         f"💎 Assalomu alaykum! <b>{esc(SHOP_NAME)}</b>ga xush kelibsiz 👋\n\n"
         "⚡ Free Fire olmoslarini ID orqali tez to'ldiramiz\n"
         "🌍 Server: Free Fire (CIS)\n"
         "🔥 Katta paket — har bir olmos arzonroq!\n\n"
         "Pastdagi tugmalardan foydalaning 👇",
-        reply_markup=MAIN_KB,
+        reply_markup=main_kb(msg.from_user.id),
     )
 
 
 @router.message(F.text == BTN_CANCEL)
 async def cancel(msg: Message, state: FSMContext):
     await state.clear()
-    await msg.answer("Bekor qilindi.", reply_markup=MAIN_KB)
+    await msg.answer("Bekor qilindi.", reply_markup=main_kb(msg.from_user.id))
 
 
 @router.message(F.text == BTN_PRICES)
@@ -201,7 +215,7 @@ async def got_ff_id(msg: Message, state: FSMContext):
     pack = db.pack(data["pack_id"])
     if not pack:
         await state.clear()
-        await msg.answer("Paket topilmadi, qaytadan tanlang.", reply_markup=MAIN_KB)
+        await msg.answer("Paket topilmadi, qaytadan tanlang.", reply_markup=main_kb(msg.from_user.id))
         return
     await state.update_data(ff_id=ff_id)
     await state.set_state(Buy.receipt)
@@ -226,10 +240,11 @@ async def got_receipt(msg: Message, state: FSMContext, bot: Bot):
     pack = db.pack(data["pack_id"])
     if not pack:
         await state.clear()
-        await msg.answer("Paket topilmadi, qaytadan tanlang.", reply_markup=MAIN_KB)
+        await msg.answer("Paket topilmadi, qaytadan tanlang.", reply_markup=main_kb(msg.from_user.id))
         return
     is_photo = bool(msg.photo)
     file_id = msg.photo[-1].file_id if is_photo else msg.document.file_id
+    db.touch_user(msg.from_user.id, msg.from_user.username)
     order_id = db.create_order(
         msg.from_user.id, msg.from_user.username, pack, data["ff_id"], file_id
     )
@@ -237,7 +252,7 @@ async def got_receipt(msg: Message, state: FSMContext, bot: Bot):
     await msg.answer(
         f"✅ Buyurtma <b>#{order_id}</b> qabul qilindi!\n"
         "To'lov tekshirilgach almaz akkauntingizga tushadi. Odatda 5–30 daqiqa.",
-        reply_markup=MAIN_KB,
+        reply_markup=main_kb(msg.from_user.id),
     )
     o = db.order(order_id)
     for admin in ADMIN_IDS:
@@ -379,7 +394,8 @@ async def admin_help(msg: Message):
     if not is_admin(msg.from_user.id):
         return
     await msg.answer(
-        "🛠 <b>Admin buyruqlari</b>\n\n"
+        "🛠 <b>Admin buyruqlari</b>\n"
+        "(qulayroq: pastdagi «🛠 Admin panel» tugmasi)\n\n"
         "/orders — ochiq buyurtmalar\n"
         "/stats — savdo statistikasi\n"
         "/packs — paketlar va narxlar\n"
@@ -387,6 +403,179 @@ async def admin_help(msg: Message):
         "/addpack ALMAZ NARX [Nomi] — paket qo'shish\n"
         "/delpack ID — paketni o'chirish"
     )
+
+
+# ---------------- admin panel (buttons) ----------------
+
+PANEL_KB = InlineKeyboardMarkup(inline_keyboard=[
+    [InlineKeyboardButton(text="📋 Ochiq buyurtmalar", callback_data="ap:orders")],
+    [InlineKeyboardButton(text="📊 Statistika", callback_data="ap:stats")],
+    [InlineKeyboardButton(text="💰 Narxlarni boshqarish", callback_data="ap:prices")],
+    [InlineKeyboardButton(text="➕ Yangi paket", callback_data="ap:add")],
+    [InlineKeyboardButton(text="📢 Hammaga xabar yuborish", callback_data="ap:bc")],
+])
+BACK_ROW = [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="ap:menu")]
+
+
+def stats_text() -> str:
+    lt = time.localtime()
+    day_start = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)))
+    month_start = int(time.mktime((lt.tm_year, lt.tm_mon, 1, 0, 0, 0, 0, 0, -1)))
+    d, m, a = db.stats(day_start), db.stats(month_start), db.stats(0)
+    return (
+        "📊 <b>Savdo (yetkazilgan buyurtmalar)</b>\n\n"
+        f"Bugun: {d['n']} ta — {som(d['total'])}\n"
+        f"Shu oy: {m['n']} ta — {som(m['total'])}\n"
+        f"Jami: {a['n']} ta — {som(a['total'])}\n\n"
+        f"👥 Bot foydalanuvchilari: {db.user_count()} ta\n"
+        f"⏳ Ochiq buyurtmalar: {len(db.open_orders())} ta"
+    )
+
+
+def prices_kb() -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton(text=f"{p['title']} — {som(p['price'])}",
+                                  callback_data=f"ap:pk:{p['id']}")] for p in db.packs()]
+    return InlineKeyboardMarkup(inline_keyboard=rows + [BACK_ROW])
+
+
+@router.message(F.text == BTN_ADMIN)
+@router.message(Command("panel"))
+async def panel(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id):
+        return
+    await state.clear()
+    await msg.answer("🛠 <b>Admin panel</b>", reply_markup=PANEL_KB)
+
+
+@router.callback_query(F.data.startswith("ap:"))
+async def panel_cb(cb: CallbackQuery, state: FSMContext):
+    if not is_admin(cb.from_user.id):
+        await cb.answer("Ruxsat yo'q", show_alert=True)
+        return
+    parts = cb.data.split(":")
+    action = parts[1]
+    if action == "menu":
+        await state.clear()
+        await cb.message.edit_text("🛠 <b>Admin panel</b>", reply_markup=PANEL_KB)
+    elif action == "stats":
+        await cb.message.edit_text(stats_text(), reply_markup=InlineKeyboardMarkup(inline_keyboard=[BACK_ROW]))
+    elif action == "orders":
+        rows = db.open_orders()
+        if not rows:
+            await cb.answer("Ochiq buyurtmalar yo'q ✅", show_alert=True)
+            return
+        for o in rows:
+            await cb.message.answer(order_text(o), reply_markup=admin_kb(o["id"], o["status"]))
+    elif action == "prices":
+        await state.clear()
+        await cb.message.edit_text("💰 Qaysi paketni o'zgartirasiz?", reply_markup=prices_kb())
+    elif action == "pk":
+        p = db.pack(int(parts[2]))
+        if not p:
+            await cb.answer("Paket topilmadi", show_alert=True)
+            return
+        await cb.message.edit_text(
+            f"📦 <b>{esc(p['title'])}</b>\n💰 Narx: {som(p['price'])}",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="✏️ Narxni o'zgartirish", callback_data=f"ap:ep:{p['id']}")],
+                [InlineKeyboardButton(text="🗑 O'chirish", callback_data=f"ap:dp:{p['id']}")],
+                [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="ap:prices")],
+            ]),
+        )
+    elif action == "ep":
+        await state.set_state(Admin.price)
+        await state.update_data(pack_id=int(parts[2]))
+        await cb.message.answer("Yangi narxni so'mda yozing (faqat raqam), masalan: <code>13000</code>",
+                                reply_markup=CANCEL_KB)
+    elif action == "dp":
+        await cb.message.edit_text(
+            "Rostdan o'chirilsinmi?",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="🗑 Ha, o'chir", callback_data=f"ap:dy:{parts[2]}"),
+                InlineKeyboardButton(text="⬅️ Yo'q", callback_data=f"ap:pk:{parts[2]}"),
+            ]]),
+        )
+    elif action == "dy":
+        db.delete_pack(int(parts[2]))
+        await cb.message.edit_text("🗑 O'chirildi. Qaysi paketni o'zgartirasiz?", reply_markup=prices_kb())
+    elif action == "add":
+        await state.set_state(Admin.new_title)
+        await cb.message.answer("Yangi paket nomini yozing, masalan: <code>210 💎</code>",
+                                reply_markup=CANCEL_KB)
+    elif action == "bc":
+        await state.set_state(Admin.broadcast)
+        await cb.message.answer(
+            f"📢 Xabarni yuboring (matn, rasm yoki video). U {db.user_count()} ta foydalanuvchiga boradi.",
+            reply_markup=CANCEL_KB)
+    await cb.answer()
+
+
+def _parse_price(text) -> int | None:
+    t = (text or "").replace(" ", "").replace("so'm", "").replace("som", "")
+    return int(t) if t.isdigit() and int(t) > 0 else None
+
+
+@router.message(Admin.price)
+async def admin_price(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id):
+        return
+    price = _parse_price(msg.text)
+    if price is None:
+        await msg.answer("Faqat raqam yozing, masalan: <code>13000</code>")
+        return
+    data = await state.get_data()
+    await state.clear()
+    ok = db.set_price(data["pack_id"], price)
+    await msg.answer(f"✅ Narx yangilandi: {som(price)}" if ok else "Paket topilmadi",
+                     reply_markup=main_kb(msg.from_user.id))
+    await msg.answer("💰 Qaysi paketni o'zgartirasiz?", reply_markup=prices_kb())
+
+
+@router.message(Admin.new_title)
+async def admin_new_title(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id):
+        return
+    title = (msg.text or "").strip()
+    if not title:
+        await msg.answer("Nomini matn ko'rinishida yozing")
+        return
+    await state.update_data(title=title)
+    await state.set_state(Admin.new_price)
+    await msg.answer("Narxini so'mda yozing, masalan: <code>25000</code>")
+
+
+@router.message(Admin.new_price)
+async def admin_new_price(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id):
+        return
+    price = _parse_price(msg.text)
+    if price is None:
+        await msg.answer("Faqat raqam yozing, masalan: <code>25000</code>")
+        return
+    data = await state.get_data()
+    await state.clear()
+    title = data["title"]
+    digits = "".join(ch for ch in title.split()[0] if ch.isdigit()) if title.split() else ""
+    db.add_pack(title, int(digits) if digits else 0, price)
+    await msg.answer(f"✅ Qo'shildi: {esc(title)} — {som(price)}", reply_markup=main_kb(msg.from_user.id))
+
+
+@router.message(Admin.broadcast)
+async def admin_broadcast(msg: Message, state: FSMContext, bot: Bot):
+    if not is_admin(msg.from_user.id):
+        return
+    await state.clear()
+    ids = db.user_ids()
+    await msg.answer(f"📤 Yuborilmoqda... ({len(ids)} ta)", reply_markup=main_kb(msg.from_user.id))
+    sent = failed = 0
+    for uid in ids:
+        try:
+            await bot.copy_message(uid, msg.chat.id, msg.message_id)
+            sent += 1
+        except Exception:
+            failed += 1
+        await asyncio.sleep(0.05)  # stay under Telegram's rate limit
+    await msg.answer(f"✅ Yuborildi: {sent} ta\n❌ Yetmadi: {failed} ta (botni bloklaganlar)")
 
 
 async def main():

@@ -45,6 +45,11 @@ class DB:
                     price INTEGER NOT NULL,
                     active INTEGER NOT NULL DEFAULT 1
                 );
+                CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY,
+                    username TEXT,
+                    first_seen INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS orders (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     user_id INTEGER NOT NULL,
@@ -71,6 +76,23 @@ class DB:
         conn.row_factory = sqlite3.Row
         return conn
 
+    # ---- users (for broadcasts) ----
+    def touch_user(self, user_id: int, username) -> None:
+        with closing(self._conn()) as c, c:
+            c.execute(
+                "INSERT INTO users (id, username, first_seen) VALUES (?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET username = excluded.username",
+                (user_id, username, int(time.time())),
+            )
+
+    def user_ids(self):
+        with closing(self._conn()) as c:
+            return [r[0] for r in c.execute("SELECT id FROM users")]
+
+    def user_count(self) -> int:
+        with closing(self._conn()) as c:
+            return c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+
     # ---- packs ----
     def packs(self):
         with closing(self._conn()) as c:
@@ -83,6 +105,10 @@ class DB:
             return c.execute(
                 "SELECT * FROM packs WHERE id = ? AND active = 1", (pack_id,)
             ).fetchone()
+
+    def any_pack(self, pack_id: int):
+        with closing(self._conn()) as c:
+            return c.execute("SELECT * FROM packs WHERE id = ?", (pack_id,)).fetchone()
 
     def set_price(self, pack_id: int, price: int) -> bool:
         with closing(self._conn()) as c, c:
