@@ -7,14 +7,21 @@ from contextlib import closing
 # Example price list, seeded on first run only. Edit it from the bot with
 # /setprice, /addpack and /delpack (admins only).
 DEFAULT_PACKS = [
-    ("100 💎", 100, 12000),
-    ("310 💎", 310, 36000),
-    ("520 💎", 520, 58000),
-    ("1060 💎", 1060, 115000),
-    ("2180 💎", 2180, 230000),
-    ("5600 💎", 5600, 580000),
-    ("Haftalik obuna", 0, 22000),
-    ("Oylik obuna", 0, 105000),
+    ("110 💎", 110, 12000),
+    ("341 💎", 341, 35000),
+    ("572 💎 🔥 Ommabop", 572, 56000),
+    ("1166 💎", 1166, 110000),
+    ("2398 💎", 2398, 218000),
+    ("6160 💎 👑 Eng foydali", 6160, 545000),
+    ("🎟 Level Up Pass 6 LVL", 0, 5000),
+    ("🎟 Level Up Pass 10 LVL", 0, 8000),
+    ("🎟 Level Up Pass 15 LVL", 0, 8000),
+    ("🎟 Level Up Pass 20 LVL", 0, 8000),
+    ("🎟 Level Up Pass 25 LVL", 0, 8000),
+    ("🎟 Level Up Pass 30 LVL", 0, 11500),
+    ("📅 Haftalik (Weekly Lite)", 0, 6000),
+    ("📅 Haftalik a'zolik (Weekly Membership)", 0, 23000),
+    ("🗓 Oylik a'zolik (Monthly Membership)", 0, 80000),
 ]
 
 STATUS_LABELS = {
@@ -68,7 +75,7 @@ class DB:
     def packs(self):
         with closing(self._conn()) as c:
             return c.execute(
-                "SELECT * FROM packs WHERE active = 1 ORDER BY price"
+                "SELECT * FROM packs WHERE active = 1 ORDER BY id"
             ).fetchall()
 
     def pack(self, pack_id: int):
@@ -92,6 +99,14 @@ class DB:
                 (title, diamonds, price),
             )
             return cur.lastrowid
+
+    def replace_packs(self, packs) -> None:
+        """Hide every current pack and insert `packs` (title, diamonds, price)."""
+        with closing(self._conn()) as c, c:
+            c.execute("UPDATE packs SET active = 0")
+            c.executemany(
+                "INSERT INTO packs (title, diamonds, price) VALUES (?, ?, ?)", packs
+            )
 
     def delete_pack(self, pack_id: int) -> bool:
         with closing(self._conn()) as c, c:

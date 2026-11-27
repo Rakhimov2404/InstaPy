@@ -38,6 +38,7 @@ CARD_OWNER = os.environ.get("CARD_OWNER", "")
 CARD_BANK = os.environ.get("CARD_BANK", "")
 CARD_PHONE = os.environ.get("CARD_PHONE", "")
 SUPPORT = os.environ.get("SUPPORT_USERNAME", "")
+INSTAGRAM = os.environ.get("INSTAGRAM", "")
 SHOP_NAME = os.environ.get("SHOP_NAME", "Rakhimov Store")
 DB_PATH = os.environ.get("DB_PATH", "store.db")
 
@@ -120,8 +121,10 @@ def order_text(o) -> str:
 async def start(msg: Message, state: FSMContext):
     await state.clear()
     await msg.answer(
-        f"Assalomu alaykum! <b>{esc(SHOP_NAME)}</b>ga xush kelibsiz 👋\n\n"
-        "Bu yerda Free Fire almazlarini tez va xavfsiz sotib olishingiz mumkin.\n"
+        f"💎 Assalomu alaykum! <b>{esc(SHOP_NAME)}</b>ga xush kelibsiz 👋\n\n"
+        "⚡ Free Fire olmoslarini ID orqali tez to'ldiramiz\n"
+        "🌍 Server: Free Fire (CIS)\n"
+        "🔥 Katta paket — har bir olmos arzonroq!\n\n"
         "Pastdagi tugmalardan foydalaning 👇",
         reply_markup=MAIN_KB,
     )
@@ -142,8 +145,9 @@ async def prices(msg: Message):
 @router.message(F.text == BTN_HELP)
 async def help_(msg: Message):
     contact = f"@{esc(SUPPORT)}" if SUPPORT else "shu bot orqali"
+    insta = f"\n📲 Instagram: @{esc(INSTAGRAM)}" if INSTAGRAM else ""
     await msg.answer(
-        "📞 Savollar bo'yicha: " + contact + "\n\n"
+        "📩 Savollar bo'yicha: " + contact + insta + "\n\n"
         "Qanday ishlaydi:\n"
         "1. Paketni tanlang\n"
         "2. Free Fire ID'ingizni yuboring\n"
