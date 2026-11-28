@@ -22,6 +22,9 @@ DEFAULT_PACKS = [
     ("📅 Haftalik (Weekly Lite)", 0, 6000),
     ("📅 Haftalik a'zolik (Weekly Membership)", 0, 23000),
     ("🗓 Oylik a'zolik (Monthly Membership)", 0, 80000),
+    ("🎫 Evo Access 3 kun", 0, 7000),
+    ("🎫 Evo Access 7 kun", 0, 12000),
+    ("🎫 Evo Access 30 kun", 0, 34000),
 ]
 
 STATUS_LABELS = {
