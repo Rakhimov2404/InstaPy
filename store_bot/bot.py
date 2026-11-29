@@ -130,8 +130,10 @@ def webapp_url(user_id: int) -> str:
 def main_kb(user_id: int) -> ReplyKeyboardMarkup:
     rows = list(_MAIN_ROWS)
     if WEBAPP_URL:
-        # Rebuilt on every send so the Mini App always shows current prices.
-        rows = [[KeyboardButton(text=BTN_WEBAPP, web_app=WebAppInfo(url=webapp_url(user_id)))]] + rows
+        # The Mini App is the whole store: one button, rebuilt on every send so it
+        # always carries current prices, balance and orders. Must stay a reply-keyboard
+        # button — only those can send the order back to the bot (web_app_data).
+        rows = [[KeyboardButton(text=BTN_WEBAPP, web_app=WebAppInfo(url=webapp_url(user_id)))]]
     if is_admin(user_id):
         rows = rows + [[KeyboardButton(text=BTN_ADMIN)]]
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
@@ -202,7 +204,8 @@ async def start(msg: Message, state: FSMContext):
         "⚡ Free Fire olmoslarini ID orqali tez to'ldiramiz\n"
         "🌍 Server: Free Fire (CIS)\n"
         "🔥 Katta paket — har bir olmos arzonroq!\n\n"
-        "Pastdagi tugmalardan foydalaning 👇",
+        + ("Pastdagi <b>🛍 Do'konni ochish</b> tugmasini bosing 👇" if WEBAPP_URL
+           else "Pastdagi tugmalardan foydalaning 👇"),
         reply_markup=main_kb(msg.from_user.id),
     )
 
