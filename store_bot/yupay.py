@@ -124,3 +124,45 @@ def player_field(product: dict) -> str | None:
         if "player" in f["key"] or f["key"] in ("uid", "user_id", "id"):
             return f["key"]
     return None
+
+
+# ---------- importing every other game ----------
+
+_LABELS = {
+    "player_id": "O'yinchi ID", "uid": "O'yinchi ID", "user_id": "O'yinchi ID", "id": "ID",
+    "game_id": "O'yinchi ID", "account_id": "Akkaunt ID", "character_id": "Personaj ID",
+    "zone_id": "Server (Zone) ID", "server_id": "Server ID", "server": "Server",
+    "zone": "Zone ID", "region": "Region", "login": "Login", "username": "Login",
+    "steam_login": "Steam login", "email": "Email", "nickname": "Nik",
+}
+
+
+def field_label(f: dict) -> str:
+    """Uzbek label for a required field (our own words for the usual keys)."""
+    key = str(f.get("key", ""))
+    if key in _LABELS:
+        return _LABELS[key]
+    for k in ("label", "title", "name", "description"):
+        v = f.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()[:40]
+    return key.replace("_", " ").capitalize()
+
+
+def game_fields(product: dict) -> list[list[str]]:
+    """[[key, label], ...] for the fields a customer must fill in, primary id first."""
+    fields = [f for f in (product.get("required_fields") or [])
+              if f.get("required") and f.get("key")]
+    primary = player_field(product)
+    fields.sort(key=lambda f: f["key"] != primary)
+    return [[f["key"], field_label(f)] for f in fields]
+
+
+def other_game_skus(catalog: dict, skip_slug: str):
+    """(brand, product, sku) for every fixed SKU outside the brand we already sell."""
+    for b in catalog.get("brands", []):
+        if b.get("slug") == skip_slug:
+            continue
+        for p, s in fixed_skus(b):
+            if game_fields(p):
+                yield b, p, s

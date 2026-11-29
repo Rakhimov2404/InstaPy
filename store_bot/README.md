@@ -80,3 +80,12 @@ botga qaytaradi va bot odatdagidek davom etadi.
 - Xarid: balans yetsa, **💰 Balansdan to'lash** — chek kutilmaydi, YuPay ulangan bo'lsa almaz darhol avtomatik ketadi.
 - YuPay yetkaza olmasa, admin **↩️ Balansga qaytarish** bilan pulni qaytaradi.
 - Admin: `/topups` (kutilayotganlar), `/addbal USER_ID SUMMA` (tuzatish), statistika jami balanslarni ko'rsatadi.
+
+## Every game in the YuPay catalog
+
+`/yupay_import [markup%]` adds every other game YuPay sells (PUBG Mobile, Mobile Legends,
+Genshin, Roblox, ...) as packs with automatic prices: cost x `USD_RATE` x (1 + markup),
+rounded up to 500 so'm. Run it again any time: new items are added, removed ones hidden,
+your own prices kept. `/yupay_import 20 qayta` reprices every imported pack at 20 %.
+The Mini App shows a game picker and asks for exactly the fields each game needs
+(for example Mobile Legends: player ID and zone ID).

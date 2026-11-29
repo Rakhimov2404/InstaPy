@@ -100,6 +100,9 @@ class DB:
                 ("packs", "yupay_brand", "TEXT"),
                 ("packs", "yupay_field", "TEXT"),
                 ("packs", "yupay_name", "TEXT"),
+                ("packs", "game", "TEXT"),        # NULL = Free Fire (the original packs)
+                ("packs", "fields", "TEXT"),      # JSON [[key, label], ...] the order needs
+                ("orders", "extra", "TEXT"),      # JSON fulfillment data for multi-field games
                 ("orders", "yupay_state", "TEXT"),
                 ("orders", "yupay_attempt", "INTEGER NOT NULL DEFAULT 0"),
                 ("orders", "player_name", "TEXT"),
@@ -137,11 +140,55 @@ class DB:
             return c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
 
     # ---- packs ----
-    def packs(self):
+    def packs(self, game: str | None = "*"):
+        """Active packs. game="*": all; None: Free Fire only; "PUBG Mobile": that game."""
         with closing(self._conn()) as c:
+            if game == "*":
+                return c.execute("SELECT * FROM packs WHERE active = 1 ORDER BY id").fetchall()
+            if game is None:
+                return c.execute("SELECT * FROM packs WHERE active = 1 AND game IS NULL "
+                                 "ORDER BY id").fetchall()
+            return c.execute("SELECT * FROM packs WHERE active = 1 AND game = ? "
+                             "ORDER BY price, id", (game,)).fetchall()
+
+    def games(self) -> list[str]:
+        with closing(self._conn()) as c:
+            return [r[0] for r in c.execute(
+                "SELECT game FROM packs WHERE active = 1 AND game IS NOT NULL "
+                "GROUP BY game ORDER BY MIN(id)")]
+
+    def import_sku(self, sku_id, title, price, cost, brand, game, fields_json, field,
+                   sku_name, reprice: bool) -> str:
+        """Insert or refresh a pack imported from YuPay. Returns 'new', 'repriced' or 'kept'.
+
+        An existing pack keeps the admin's price unless reprice is set.
+        """
+        with closing(self._conn()) as c, c:
+            row = c.execute("SELECT id FROM packs WHERE yupay_sku_id = ? AND game IS NOT NULL",
+                            (sku_id,)).fetchone()
+            if row is None:
+                c.execute(
+                    "INSERT INTO packs (title, diamonds, price, active, yupay_sku_id, yupay_price, "
+                    "yupay_brand, yupay_field, yupay_name, game, fields) "
+                    "VALUES (?, 0, ?, 1, ?, ?, ?, ?, ?, ?, ?)",
+                    (title, price, sku_id, cost, brand, field, sku_name, game, fields_json))
+                return "new"
+            c.execute(
+                "UPDATE packs SET yupay_price = ?, yupay_brand = ?, yupay_field = ?, "
+                "yupay_name = ?, game = ?, fields = ?, active = 1"
+                + (", price = ?" if reprice else "") + " WHERE id = ?",
+                (cost, brand, field, sku_name, game, fields_json,
+                 *((price,) if reprice else ()), row[0]))
+            return "repriced" if reprice else "kept"
+
+    def hide_missing_imports(self, seen_sku_ids) -> int:
+        """Hide imported packs whose SKU is no longer in the YuPay catalog."""
+        seen = list(seen_sku_ids)
+        marks = ",".join("?" * len(seen)) or "''"
+        with closing(self._conn()) as c, c:
             return c.execute(
-                "SELECT * FROM packs WHERE active = 1 ORDER BY id"
-            ).fetchall()
+                f"UPDATE packs SET active = 0 WHERE game IS NOT NULL AND active = 1 "
+                f"AND yupay_sku_id NOT IN ({marks})", seen).rowcount
 
     def pack(self, pack_id: int):
         with closing(self._conn()) as c:
@@ -195,15 +242,15 @@ class DB:
 
     # ---- orders ----
     def create_order(self, user_id, username, pack, ff_id, receipt_file_id,
-                     player_name=None) -> int:
+                     player_name=None, extra=None) -> int:
         now = int(time.time())
         with closing(self._conn()) as c, c:
             cur = c.execute(
                 """INSERT INTO orders (user_id, username, pack_id, pack_title, price,
-                       ff_id, receipt_file_id, status, created_at, updated_at, player_name)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)""",
+                       ff_id, receipt_file_id, status, created_at, updated_at, player_name, extra)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)""",
                 (user_id, username, pack["id"], pack["title"], pack["price"],
-                 ff_id, receipt_file_id, now, now, player_name),
+                 ff_id, receipt_file_id, now, now, player_name, extra),
             )
             return cur.lastrowid
 
@@ -268,7 +315,7 @@ class DB:
         with closing(self._conn()) as c:
             return c.execute("SELECT COALESCE(SUM(amount), 0) FROM ledger").fetchone()[0]
 
-    def buy_with_balance(self, user_id, username, pack, ff_id, player_name=None):
+    def buy_with_balance(self, user_id, username, pack, ff_id, player_name=None, extra=None):
         """Atomically charge the balance and create a paid order. None if too little."""
         now = int(time.time())
         conn = self._conn()
@@ -282,10 +329,11 @@ class DB:
                 return None
             cur = conn.execute(
                 """INSERT INTO orders (user_id, username, pack_id, pack_title, price, ff_id,
-                       receipt_file_id, status, created_at, updated_at, player_name, paid_with)
-                   VALUES (?, ?, ?, ?, ?, ?, NULL, 'paid', ?, ?, ?, 'balance')""",
+                       receipt_file_id, status, created_at, updated_at, player_name, paid_with,
+                       extra)
+                   VALUES (?, ?, ?, ?, ?, ?, NULL, 'paid', ?, ?, ?, 'balance', ?)""",
                 (user_id, username, pack["id"], pack["title"], pack["price"], ff_id,
-                 now, now, player_name))
+                 now, now, player_name, extra))
             order_id = cur.lastrowid
             conn.execute("INSERT INTO ledger (user_id, amount, kind, ref, created_at) "
                          "VALUES (?, ?, 'order', ?, ?)", (user_id, -pack["price"], order_id, now))

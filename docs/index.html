@@ -186,6 +186,22 @@
   nav.bottom button.active { color: var(--gold); }
   nav.bottom button.active span { filter: none; }
 
+  .games { display: flex; gap: 10px; overflow-x: auto; padding: 12px 16px 2px; scrollbar-width: none; }
+  .games::-webkit-scrollbar { display: none; }
+  .game {
+    flex: 0 0 auto; width: 74px; background: none; border: 0; color: var(--muted);
+    font-size: 11px; line-height: 1.2; cursor: pointer; padding: 0;
+  }
+  .game .gi {
+    display: grid; place-items: center; width: 56px; height: 56px; margin: 0 auto 6px;
+    border-radius: 18px; font-size: 26px; background: var(--card, #12204a);
+    border: 1.5px solid rgba(245, 197, 66, .18);
+  }
+  .game.active { color: var(--gold); font-weight: 700; }
+  .game.active .gi { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(245, 197, 66, .18); }
+  #xbox label { margin-top: 4px; }
+  #xbox input { margin-bottom: 10px; }
+
   .fallback-btn {
     display: none; position: fixed; left: 16px; right: 16px; z-index: 11;
     bottom: calc(74px + env(safe-area-inset-bottom));
@@ -200,19 +216,23 @@
     <div class="logo">💎</div>
     <div>
       <h1 id="shop">RAKHIMOV STORE</h1>
-      <div class="sub">🌍 Free Fire (CIS) · ⚡ Avtomatik</div>
+      <div class="sub" id="hsub">🌍 Free Fire (CIS) · ⚡ Avtomatik</div>
     </div>
     <button class="chip-bal" id="chip" style="display:none"></button>
   </header>
 
   <!-- SHOP -->
   <section class="view active" id="v-shop">
+    <div class="games" id="games" style="display:none"></div>
     <div class="tabs" id="tabs"></div>
     <div class="grid" id="grid"></div>
     <div class="panel">
-      <label for="ffid">🎮 Free Fire ID raqamingiz</label>
-      <input id="ffid" inputmode="numeric" autocomplete="off" placeholder="Masalan: 1234567890" maxlength="13">
-      <div class="hint" id="hint">Profilingizdagi raqamli ID (6–13 ta raqam)</div>
+      <div id="ffbox">
+        <label for="ffid">🎮 Free Fire ID raqamingiz</label>
+        <input id="ffid" inputmode="numeric" autocomplete="off" placeholder="Masalan: 1234567890" maxlength="13">
+        <div class="hint" id="hint">Profilingizdagi raqamli ID (6–13 ta raqam)</div>
+      </div>
+      <div id="xbox"></div>
       <div class="summary" id="summary">Paketni tanlang</div>
     </div>
     <div class="notice" id="stale" style="display:none">ℹ️ Narxlar taxminiy. Aniq narx buyurtmada ko'rsatiladi.</div>
@@ -333,8 +353,26 @@
       return JSON.parse(new TextDecoder().decode(bytes));
     } catch (e) { return null; }
   }
-  var q = new URLSearchParams(location.search).get("d");
-  var live = q && decode(q);
+  function b64bytes(str) {
+    var b64 = str.replace(/-/g, "+").replace(/_/g, "/");
+    while (b64.length % 4) b64 += "=";
+    var bin = atob(b64), bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+  // Big catalogs come compressed in ?z= (raw deflate) to keep the button URL short.
+  function inflate(str) {
+    try {
+      var ds = new DecompressionStream("deflate-raw");
+      var stream = new Blob([b64bytes(str)]).stream().pipeThrough(ds);
+      return new Response(stream).text().then(JSON.parse).catch(function () { return null; });
+    } catch (e) { return Promise.resolve(null); }
+  }
+  var params = new URLSearchParams(location.search);
+  if (params.get("z")) inflate(params.get("z")).then(boot);
+  else boot(params.get("d") && decode(params.get("d")));
+
+  function boot(live) {
   var data = live && live.p && live.p.length ? live : FALLBACK;
   if (!live) document.getElementById("stale").style.display = "block";
   document.getElementById("shop").textContent = (data.s || "Rakhimov Store").toUpperCase();
@@ -363,6 +401,7 @@
     if (/weekly|monthly|a'zolik|haftalik|oylik/.test(t)) return "sub";
     return "other";
   }
+  var GAMES = data.g || [];
   var CATS = [["dia", "💎 Olmoslar"], ["sub", "📅 A'zolik"], ["lvl", "🎟 Level Up"], ["evo", "🎫 Evo Access"], ["other", "🎁 Boshqa"]];
   var packs = data.p.map(function (r) {
     var title = r[1], dia = r[3] || 0, tag = null;
@@ -371,17 +410,56 @@
     var clean = title.replace(/🔥\s*Ommabop|👑\s*Eng foydali/g, "").trim();
     var ico = (clean.match(/^\p{Extended_Pictographic}/u) || [""])[0];
     var name = clean.replace(/^\p{Extended_Pictographic}️?\s*/u, "");
+    var g = r.length > 4 ? r[4] : -1;
+    if (g >= 0) {  // a game imported from YuPay: one tab, its own form fields
+      return { id: r[0], title: title, price: r[2], game: g, cat: "all", tag: null,
+               ico: gameIcon(GAMES[g]), amount: title, sub: GAMES[g], long: true,
+               fields: (data.f || [])[r[5]] || [["id", "ID"]] };
+    }
     var cat = category(title, dia);
-    return { id: r[0], title: title, price: r[2], cat: cat, tag: tag,
+    return { id: r[0], title: title, price: r[2], game: -1, cat: cat, tag: tag,
              ico: ico || (cat === "dia" ? "💎" : "🎁"),
              amount: dia ? String(dia) : name, sub: dia ? "olmos" : "", long: !dia };
   });
-  var present = CATS.filter(function (c) { return packs.some(function (p) { return p.cat === c[0]; }); });
-  var cat = present.length ? present[0][0] : null, selected = null;
+  var game = -1, cat = null, selected = null, present = [];
   var tabs = document.getElementById("tabs"), grid = document.getElementById("grid");
+  var gamesBox = document.getElementById("games");
+
+  function gameIcon(name) {
+    var n = (name || "").toLowerCase();
+    var map = [["pubg", "🪖"], ["free fire", "🔥"], ["delta", "🎯"], ["genshin", "✨"],
+               ["arena", "🛡"], ["steam", "🎮"], ["legends", "⚔️"], ["roblox", "🧱"],
+               ["standoff", "🔫"], ["honkai", "🚂"], ["call of duty", "💥"], ["valorant", "🎯"]];
+    for (var i = 0; i < map.length; i++) if (n.indexOf(map[i][0]) >= 0) return map[i][1];
+    return "🎮";
+  }
+  function renderGames() {
+    if (!GAMES.length) return;
+    gamesBox.style.display = "flex"; gamesBox.innerHTML = "";
+    [[-1, "Free Fire", "💎"]].concat(GAMES.map(function (n, i) { return [i, n, gameIcon(n)]; }))
+      .forEach(function (gm) {
+        if (gm[0] >= 0 && !packs.some(function (p) { return p.game === gm[0]; })) return;
+        var b = el("button", "game" + (gm[0] === game ? " active" : ""));
+        b.appendChild(el("span", "gi", gm[2])); b.appendChild(document.createTextNode(gm[1]));
+        b.onclick = function () { pickGame(gm[0]); };
+        gamesBox.appendChild(b);
+      });
+  }
+  function pickGame(g) {
+    game = g; selected = null;
+    present = g === -1
+      ? CATS.filter(function (c) { return packs.some(function (p) { return p.game === -1 && p.cat === c[0]; }); })
+      : [];
+    cat = g === -1 ? (present.length ? present[0][0] : null) : "all";
+    document.getElementById("hsub").textContent =
+      (g === -1 ? "🌍 Free Fire (CIS)" : gameIcon(GAMES[g]) + " " + GAMES[g]) + " · ⚡ Avtomatik";
+    renderGames(); renderTabs(); renderGrid(); renderFields(); update();
+    if (tg && tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
+  }
 
   function renderTabs() {
     tabs.innerHTML = "";
+    tabs.style.display = present.length ? "" : "none";
     present.forEach(function (c) {
       var b = el("button", "tab" + (c[0] === cat ? " active" : ""), c[1]);
       b.onclick = function () { cat = c[0]; renderTabs(); renderGrid(); };
@@ -390,7 +468,7 @@
   }
   function renderGrid() {
     grid.innerHTML = "";
-    packs.filter(function (p) { return p.cat === cat; }).forEach(function (p) {
+    packs.filter(function (p) { return p.game === game && p.cat === cat; }).forEach(function (p) {
       var b = el("button", "card" + (p.long ? " long" : "") + (selected === p ? " selected" : ""));
       if (p.tag) b.appendChild(el("span", "tag " + p.tag[0], p.tag[1]));
       b.appendChild(el("div", "ico", p.ico));
@@ -398,7 +476,7 @@
       b.appendChild(el("div", "name", p.sub));
       b.appendChild(el("div", "price", som(p.price)));
       b.onclick = function () {
-        selected = p; renderGrid(); update();
+        selected = p; renderGrid(); renderFields(); update();
         if (tg && tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
       };
       grid.appendChild(b);
@@ -407,7 +485,32 @@
 
   var input = document.getElementById("ffid"), hint = document.getElementById("hint"),
       summary = document.getElementById("summary"), fallback = document.getElementById("fallback");
-  function validId() { return /^\d{6,13}$/.test(input.value); }
+  var ffbox = document.getElementById("ffbox"), xbox = document.getElementById("xbox"), xvals = {};
+  function curFields() {
+    if (game === -1) return null;
+    var p = selected || packs.filter(function (q) { return q.game === game; })[0];
+    return p ? p.fields : [["id", "ID"]];
+  }
+  function renderFields() {
+    var fs = curFields();
+    ffbox.style.display = fs ? "none" : "";
+    xbox.innerHTML = "";
+    if (!fs) return;
+    fs.forEach(function (f, i) {
+      var id = "xf" + i, lab = el("label", null, (i ? "" : gameIcon(GAMES[game]) + " ") + f[1]);
+      lab.htmlFor = id;
+      var inp = el("input"); inp.id = id; inp.autocomplete = "off"; inp.maxLength = 64;
+      inp.placeholder = f[1]; inp.value = xvals[f[0]] || "";
+      inp.addEventListener("input", function () { xvals[f[0]] = inp.value.trim(); update(); });
+      xbox.appendChild(lab); xbox.appendChild(inp);
+    });
+    xbox.appendChild(el("div", "hint", "Ma'lumotlarni o'yindagi profilingizdan aniq ko'chiring"));
+  }
+  function fieldsOk() {
+    var fs = curFields();
+    return fs.every(function (f) { return (xvals[f[0]] || "").length > 0; });
+  }
+  function validId() { return game === -1 ? /^\d{6,13}$/.test(input.value) : fieldsOk(); }
   function update() {
     var v = input.value.replace(/\D/g, ""); if (v !== input.value) input.value = v;
     var bad = input.value && !validId();
@@ -459,6 +562,10 @@
     }
     if (!(selected && validId())) return;
     var o = { pack_id: selected.id, title: selected.title, ff_id: input.value };
+    if (game !== -1) {
+      o.f = {}; selected.fields.forEach(function (f) { o.f[f[0]] = xvals[f[0]] || ""; });
+      o.ff_id = o.f[selected.fields[0][0]];
+    }
     if (canPayBalance()) o.pay = "balance";
     send(o);
   }
@@ -539,7 +646,8 @@
   link("💬", "Telegram orqali yozish", "@" + support, function () { open("https://t.me/" + support, true); });
   link("📲", "Instagram sahifamiz", "@" + ig, function () { open("https://instagram.com/" + ig, false); });
 
-  renderTabs(); renderGrid(); update();
+  pickGame(-1);
+  }
 })();
 </script>
 </body>
