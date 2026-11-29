@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>Rakhimov Store</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #070d1f;
+    --bg2: #0c1630;
+    --card: #111d3d;
+    --card-hi: #172754;
+    --line: #22335f;
+    --gold: #f5c542;
+    --gold2: #ffdd7a;
+    --gold-dim: #b8902a;
+    --cyan: #4fd1ff;
+    --text: #eef2ff;
+    --muted: #8d9bc4;
+    --danger: #ff6b6b;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body {
+    font-family: "Rubik", system-ui, -apple-system, sans-serif;
+    min-height: 100vh;
+    background:
+      radial-gradient(120% 60% at 50% -10%, #1b2d63 0%, transparent 60%),
+      linear-gradient(180deg, var(--bg2), var(--bg) 40%);
+    padding: 0 16px calc(120px + env(safe-area-inset-bottom));
+  }
+  header { text-align: center; padding: 22px 0 14px; }
+  .logo {
+    width: 58px; height: 58px; margin: 0 auto 10px; border-radius: 18px;
+    display: grid; place-items: center; font-size: 30px;
+    background: linear-gradient(145deg, #1d2f66, #0e1838);
+    border: 1px solid var(--gold-dim);
+    box-shadow: 0 0 24px rgba(245, 197, 66, .25), inset 0 0 18px rgba(79, 209, 255, .15);
+  }
+  h1 {
+    margin: 0; font-size: 24px; font-weight: 800; letter-spacing: .5px;
+    background: linear-gradient(180deg, var(--gold2), var(--gold) 60%, var(--gold-dim));
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .sub { margin-top: 4px; color: var(--muted); font-size: 13px; }
+  .badges { display: flex; gap: 6px; justify-content: center; margin-top: 10px; flex-wrap: wrap; }
+  .badge {
+    font-size: 11px; padding: 4px 9px; border-radius: 999px;
+    background: rgba(79, 209, 255, .08); border: 1px solid rgba(79, 209, 255, .25); color: var(--cyan);
+  }
+
+  .tabs {
+    position: sticky; top: 0; z-index: 5; display: flex; gap: 8px; overflow-x: auto;
+    padding: 10px 0; margin: 0 -16px; padding-left: 16px; padding-right: 16px;
+    background: linear-gradient(180deg, var(--bg) 70%, transparent);
+    scrollbar-width: none;
+  }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab {
+    flex: none; padding: 9px 14px; border-radius: 12px; font: 500 14px "Rubik", sans-serif;
+    color: var(--muted); background: var(--card); border: 1px solid var(--line); cursor: pointer;
+  }
+  .tab.active {
+    color: #1a1300; background: linear-gradient(180deg, var(--gold2), var(--gold));
+    border-color: var(--gold); font-weight: 700;
+  }
+
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 6px; }
+  .card {
+    position: relative; text-align: left; padding: 14px 12px 12px; border-radius: 16px;
+    background: linear-gradient(160deg, var(--card-hi), var(--card));
+    border: 1px solid var(--line); color: var(--text); cursor: pointer;
+    font-family: inherit; transition: transform .12s ease, border-color .12s ease;
+  }
+  .card:active { transform: scale(.97); }
+  .card.selected {
+    border-color: var(--gold);
+    box-shadow: 0 0 0 1px var(--gold), 0 0 22px rgba(245, 197, 66, .25);
+  }
+  .card .ico { font-size: 26px; line-height: 1; }
+  .card .amount { margin-top: 8px; font-size: 20px; font-weight: 800; }
+  .card.long .amount { font-size: 16px; line-height: 1.25; }
+  .card .name { margin-top: 2px; font-size: 13px; color: var(--muted); min-height: 32px; }
+  .card .price { margin-top: 8px; font-size: 15px; font-weight: 700; color: var(--gold); }
+  .tag {
+    position: absolute; top: 8px; right: 8px; font-size: 10px; font-weight: 700;
+    padding: 3px 7px; border-radius: 8px; color: #1a1300;
+    background: linear-gradient(180deg, var(--gold2), var(--gold));
+  }
+  .tag.hot { background: linear-gradient(180deg, #ff9a5a, #ff6b3d); color: #fff; }
+
+  .form {
+    margin-top: 18px; padding: 16px; border-radius: 16px;
+    background: var(--card); border: 1px solid var(--line);
+  }
+  .form label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+  .form input {
+    width: 100%; padding: 14px; border-radius: 12px; font: 600 18px "Rubik", sans-serif;
+    letter-spacing: 1px; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+    outline: none;
+  }
+  .form input:focus { border-color: var(--gold); }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .err { color: var(--danger); }
+  .summary { margin-top: 12px; font-size: 14px; color: var(--muted); }
+  .summary b { color: var(--text); }
+
+  .fallback-btn {
+    display: none; position: fixed; left: 16px; right: 16px;
+    bottom: calc(16px + env(safe-area-inset-bottom));
+    padding: 16px; border: 0; border-radius: 14px; font: 700 16px "Rubik", sans-serif;
+    color: #1a1300; background: linear-gradient(180deg, var(--gold2), var(--gold));
+  }
+  .fallback-btn:disabled { opacity: .45; }
+  .empty { text-align: center; color: var(--muted); padding: 40px 0; }
+</style>
+</head>
+<body>
+  <header>
+    <div class="logo">💎</div>
+    <h1 id="shop">RAKHIMOV STORE</h1>
+    <div class="sub">Free Fire olmoslari · ID orqali tez to'ldirish</div>
+    <div class="badges">
+      <span class="badge">🌍 Free Fire (CIS)</span>
+      <span class="badge">⚡ Avtomatik yetkazish</span>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs"></nav>
+  <section class="grid" id="grid"></section>
+
+  <section class="form">
+    <label for="ffid">🎮 Free Fire ID raqamingiz</label>
+    <input id="ffid" inputmode="numeric" autocomplete="off" placeholder="Masalan: 1234567890" maxlength="13">
+    <div class="hint" id="hint">Profilingizdagi raqamli ID (6–13 ta raqam)</div>
+    <div class="summary" id="summary">Paketni tanlang</div>
+  </section>
+
+  <button class="fallback-btn" id="fallback">Buyurtma berish</button>
+
+<script>
+(function () {
+  var tg = window.Telegram && window.Telegram.WebApp;
+  if (tg) {
+    tg.ready();
+    tg.expand();
+    try { tg.setHeaderColor("#0c1630"); tg.setBackgroundColor("#070d1f"); } catch (e) {}
+  }
+
+  // The bot passes the live price list in the URL hash as base64url(JSON):
+  // {"s": shop name, "p": [[id, title, price_som, diamonds], ...]}
+  function decode(hash) {
+    try {
+      var b64 = hash.replace(/^#/, "").replace(/-/g, "+").replace(/_/g, "/");
+      while (b64.length % 4) b64 += "=";
+      var bin = atob(b64), bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return JSON.parse(new TextDecoder().decode(bytes));
+    } catch (e) { return null; }
+  }
+  var data = decode(location.hash) || { s: "Rakhimov Store", p: [] };
+  document.getElementById("shop").textContent = (data.s || "Rakhimov Store").toUpperCase();
+
+  function som(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " ") + " so'm"; }
+
+  function category(title, diamonds) {
+    var t = title.toLowerCase();
+    if (diamonds > 0) return "dia";
+    if (t.indexOf("level up") >= 0) return "lvl";
+    if (t.indexOf("evo") >= 0) return "evo";
+    if (t.indexOf("weekly") >= 0 || t.indexOf("monthly") >= 0 || t.indexOf("a'zolik") >= 0 || t.indexOf("haftalik") >= 0 || t.indexOf("oylik") >= 0) return "sub";
+    return "other";
+  }
+  var CATS = [
+    ["dia", "💎 Olmoslar"], ["sub", "📅 A'zolik"], ["lvl", "🎟 Level Up"],
+    ["evo", "🎫 Evo Access"], ["other", "🎁 Boshqa"]
+  ];
+
+  var packs = data.p.map(function (r) {
+    var title = r[1], diamonds = r[3] || 0, clean = title, tag = null;
+    if (title.indexOf("Ommabop") >= 0) tag = ["hot", "🔥 TOP"];
+    if (title.indexOf("Eng foydali") >= 0) tag = ["gold", "👑 FOYDALI"];
+    clean = title.replace(/🔥\s*Ommabop|👑\s*Eng foydali/g, "").trim();
+    var cat = category(title, diamonds);
+    var ico = (clean.match(/^\p{Extended_Pictographic}/u) || [""])[0];
+    var name = clean.replace(/^\p{Extended_Pictographic}️?\s*/u, "");
+    return {
+      id: r[0], title: title, price: r[2], diamonds: diamonds, cat: cat, tag: tag,
+      ico: ico || (cat === "dia" ? "💎" : "🎁"),
+      amount: diamonds ? String(diamonds) : name, long: !diamonds,
+      name: diamonds ? "olmos" : ""
+    };
+  });
+
+  var present = CATS.filter(function (c) { return packs.some(function (p) { return p.cat === c[0]; }); });
+  var current = present.length ? present[0][0] : null, selected = null;
+
+  var tabs = document.getElementById("tabs"), grid = document.getElementById("grid");
+  function renderTabs() {
+    tabs.innerHTML = "";
+    present.forEach(function (c) {
+      var b = document.createElement("button");
+      b.className = "tab" + (c[0] === current ? " active" : "");
+      b.textContent = c[1];
+      b.onclick = function () { current = c[0]; renderTabs(); renderGrid(); };
+      tabs.appendChild(b);
+    });
+  }
+  function renderGrid() {
+    grid.innerHTML = "";
+    var list = packs.filter(function (p) { return p.cat === current; });
+    if (!list.length) { grid.innerHTML = '<div class="empty">Hozircha paketlar yo\'q</div>'; return; }
+    list.forEach(function (p) {
+      var b = document.createElement("button");
+      b.className = "card" + (p.long ? " long" : "") + (selected && selected.id === p.id ? " selected" : "");
+      var tag = p.tag ? '<span class="tag ' + p.tag[0] + '">' + p.tag[1] + "</span>" : "";
+      b.innerHTML = tag + '<div class="ico"></div><div class="amount"></div><div class="name"></div><div class="price"></div>';
+      b.querySelector(".ico").textContent = p.ico;
+      b.querySelector(".amount").textContent = p.amount;
+      b.querySelector(".name").textContent = p.name;
+      b.querySelector(".price").textContent = som(p.price);
+      b.onclick = function () {
+        selected = p; renderGrid(); update();
+        if (tg && tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
+      };
+      grid.appendChild(b);
+    });
+  }
+
+  var input = document.getElementById("ffid"), hint = document.getElementById("hint"),
+      summary = document.getElementById("summary"), fallback = document.getElementById("fallback");
+  function validId() { return /^\d{6,13}$/.test(input.value.replace(/\s/g, "")); }
+  function update() {
+    var v = input.value.replace(/\D/g, "");
+    if (v !== input.value) input.value = v;
+    var ok = selected && validId();
+    if (input.value && !validId()) { hint.textContent = "ID 6–13 ta raqamdan iborat bo'lishi kerak"; hint.className = "hint err"; }
+    else { hint.textContent = "Profilingizdagi raqamli ID (6–13 ta raqam)"; hint.className = "hint"; }
+    summary.innerHTML = selected
+      ? "Tanlandi: <b></b> — <b></b>" : "Paketni tanlang";
+    if (selected) {
+      var bs = summary.querySelectorAll("b");
+      bs[0].textContent = selected.title; bs[1].textContent = som(selected.price);
+    }
+    var label = selected ? "Buyurtma berish · " + som(selected.price) : "Paketni tanlang";
+    if (tg && tg.MainButton && tg.initData !== undefined && tg.platform !== "unknown") {
+      tg.MainButton.setParams({ text: label, color: "#f5c542", text_color: "#1a1300" });
+      if (ok) { tg.MainButton.show(); tg.MainButton.enable(); } else if (selected) { tg.MainButton.show(); tg.MainButton.disable(); } else { tg.MainButton.hide(); }
+    } else {
+      fallback.style.display = "block"; fallback.textContent = label; fallback.disabled = !ok;
+    }
+  }
+  function submit() {
+    if (!(selected && validId())) return;
+    var payload = JSON.stringify({ pack_id: selected.id, ff_id: input.value });
+    if (tg && tg.sendData) { tg.sendData(payload); } else { alert(payload); }
+  }
+  input.addEventListener("input", update);
+  fallback.onclick = submit;
+  if (tg && tg.MainButton) tg.MainButton.onClick(submit);
+
+  renderTabs(); renderGrid(); update();
+})();
+</script>
+</body>
+</html>

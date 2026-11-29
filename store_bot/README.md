@@ -62,3 +62,13 @@ Telegram kanali shu tokenda ishlayotgan bo'lsa, Claude'ni boshqa botga o'tkazing
    - mijoz ID yuborganda bot uni YuPay orqali tekshiradi (noto'g'ri ID / boshqa region rad etiladi, akkaunt nomi ko'rsatiladi);
    - siz **✅ To'lov keldi** ni bossangiz, buyurtma YuPay'ga ketadi, almaz tushgach mijozga avtomatik xabar boradi;
    - balans yetmasa yoki xato bo'lsa, sizga **🔁 Qayta urinish** tugmasi bilan xabar keladi. Qayta urinish bir buyurtmani ikki marta to'lamaydi.
+
+## Mini ilova (Telegram Web App)
+
+`docs/index.html` — to'q ko'k va oltin rangli do'kon sahifasi. Server kerak emas:
+bot narxlarni sahifa manziliga qo'shib yuboradi, sahifa buyurtmani (`pack_id`, `ff_id`)
+botga qaytaradi va bot odatdagidek davom etadi.
+
+1. GitHub → Settings → Pages → Branch: `claude/rc-configuration-u04hmr`, folder: `/docs` → Save.
+2. `.env` ga `WEBAPP_URL=https://<login>.github.io/InstaPy/` yozing va botni qayta ishga tushiring.
+3. Pastki menyuda **🛍 Do'konni ochish** tugmasi paydo bo'ladi.

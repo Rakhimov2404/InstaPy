@@ -6,7 +6,9 @@ the order delivered -> customer is notified at every step.
 """
 
 import asyncio
+import base64
 import html
+import json
 import logging
 import os
 import time
@@ -24,6 +26,7 @@ from aiogram.types import (
     KeyboardButton,
     Message,
     ReplyKeyboardMarkup,
+    WebAppInfo,
 )
 from dotenv import load_dotenv
 
@@ -42,6 +45,7 @@ SUPPORT = os.environ.get("SUPPORT_USERNAME", "")
 INSTAGRAM = os.environ.get("INSTAGRAM", "")
 SHOP_NAME = os.environ.get("SHOP_NAME", "Rakhimov Store")
 DB_PATH = os.environ.get("DB_PATH", "store.db")
+WEBAPP_URL = os.environ.get("WEBAPP_URL", "").strip()
 YUPAY_KEY = os.environ.get("YUPAY_KEY", "").strip()
 YUPAY_BRAND = os.environ.get("YUPAY_BRAND", "").strip()
 YUPAY_URL = os.environ.get("YUPAY_URL", "https://api.yupay.uz")
@@ -97,8 +101,25 @@ def is_admin(user_id: int) -> bool:
     return user_id in ADMIN_IDS
 
 
+BTN_WEBAPP = "🛍 Do'konni ochish"
+
+
+def webapp_url() -> str:
+    """Mini App URL with the live price list in the hash (no server needed)."""
+    data = {"s": SHOP_NAME,
+            "p": [[p["id"], p["title"], p["price"], p["diamonds"]] for p in db.packs()]}
+    raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+    return WEBAPP_URL + "#" + base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
 def main_kb(user_id: int) -> ReplyKeyboardMarkup:
-    return ADMIN_MAIN_KB if is_admin(user_id) else MAIN_KB
+    rows = list(_MAIN_ROWS)
+    if WEBAPP_URL:
+        # Rebuilt on every send so the Mini App always shows current prices.
+        rows = [[KeyboardButton(text=BTN_WEBAPP, web_app=WebAppInfo(url=webapp_url()))]] + rows
+    if is_admin(user_id):
+        rows = rows + [[KeyboardButton(text=BTN_ADMIN)]]
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
 
 def packs_kb() -> InlineKeyboardMarkup:
@@ -230,11 +251,36 @@ async def pick_pack(cb: CallbackQuery, state: FSMContext):
 @router.message(Buy.ff_id)
 async def got_ff_id(msg: Message, state: FSMContext):
     ff_id = (msg.text or "").strip().replace(" ", "")
-    if not (ff_id.isdigit() and 6 <= len(ff_id) <= 13):
-        await msg.answer("ID faqat raqamlardan iborat bo'lishi kerak (6–13 ta). Qaytadan yuboring:")
-        return
     data = await state.get_data()
-    pack = db.pack(data["pack_id"])
+    await process_ff_id(msg, state, data["pack_id"], ff_id)
+
+
+@router.message(F.web_app_data)
+async def from_webapp(msg: Message, state: FSMContext):
+    """Order sent from the Mini App: {"pack_id": int, "ff_id": "digits"}."""
+    try:
+        d = json.loads(msg.web_app_data.data)
+        pack_id, ff_id = int(d["pack_id"]), str(d["ff_id"]).strip()
+    except (ValueError, KeyError, TypeError):
+        await msg.answer("Buyurtma ma'lumoti noto'g'ri. Qaytadan urinib ko'ring.")
+        return
+    await state.clear()
+    db.touch_user(msg.from_user.id, msg.from_user.username)
+    if not db.pack(pack_id):
+        await msg.answer("Bu paket endi mavjud emas. Do'konni qayta oching.",
+                         reply_markup=main_kb(msg.from_user.id))
+        return
+    await state.set_state(Buy.ff_id)
+    await state.update_data(pack_id=pack_id)
+    await process_ff_id(msg, state, pack_id, ff_id)
+
+
+async def process_ff_id(msg: Message, state: FSMContext, pack_id: int, ff_id: str):
+    if not (ff_id.isdigit() and 6 <= len(ff_id) <= 13):
+        await msg.answer("ID faqat raqamlardan iborat bo'lishi kerak (6–13 ta). Qaytadan yuboring:",
+                         reply_markup=CANCEL_KB)
+        return
+    pack = db.pack(pack_id)
     if not pack:
         await state.clear()
         await msg.answer("Paket topilmadi, qaytadan tanlang.", reply_markup=main_kb(msg.from_user.id))
