@@ -212,7 +212,10 @@
   function renderGrid() {
     grid.innerHTML = "";
     var list = packs.filter(function (p) { return p.cat === current; });
-    if (!list.length) { grid.innerHTML = '<div class="empty">Hozircha paketlar yo\'q</div>'; return; }
+    if (!list.length) {
+      grid.innerHTML = '<div class="empty" style="grid-column:1/-1">Narxlar yuklanmadi.<br>Botga <b>/start</b> yozib, «Do\'konni ochish» tugmasini qayta bosing.<br><small style="opacity:.5">v2 · q' + (location.search.length) + '</small></div>';
+      return;
+    }
     list.forEach(function (p) {
       var b = document.createElement("button");
       b.className = "card" + (p.long ? " long" : "") + (selected && selected.id === p.id ? " selected" : "");
