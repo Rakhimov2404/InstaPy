@@ -104,10 +104,12 @@ def is_admin(user_id: int) -> bool:
 BTN_WEBAPP = "🛍 Do'konni ochish"
 
 
-def webapp_url() -> str:
-    """Mini App URL with the live price list in the hash (no server needed)."""
-    data = {"s": SHOP_NAME,
-            "p": [[p["id"], p["title"], p["price"], p["diamonds"]] for p in db.packs()]}
+def webapp_url(user_id: int) -> str:
+    """Mini App URL carrying the live price list and this user's last orders."""
+    data = {"s": SHOP_NAME, "c": SUPPORT, "ig": INSTAGRAM,
+            "p": [[p["id"], p["title"], p["price"], p["diamonds"]] for p in db.packs()],
+            "o": [[o["id"], o["pack_title"], o["price"], o["status"], o["created_at"]]
+                  for o in db.user_orders(user_id, 5)]}
     raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
     # Query string, not #fragment: Telegram puts its own launch params in the fragment.
     sep = "&" if "?" in WEBAPP_URL else "?"
@@ -118,7 +120,7 @@ def main_kb(user_id: int) -> ReplyKeyboardMarkup:
     rows = list(_MAIN_ROWS)
     if WEBAPP_URL:
         # Rebuilt on every send so the Mini App always shows current prices.
-        rows = [[KeyboardButton(text=BTN_WEBAPP, web_app=WebAppInfo(url=webapp_url()))]] + rows
+        rows = [[KeyboardButton(text=BTN_WEBAPP, web_app=WebAppInfo(url=webapp_url(user_id)))]] + rows
     if is_admin(user_id):
         rows = rows + [[KeyboardButton(text=BTN_ADMIN)]]
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
@@ -262,12 +264,15 @@ async def from_webapp(msg: Message, state: FSMContext):
     """Order sent from the Mini App: {"pack_id": int, "ff_id": "digits"}."""
     try:
         d = json.loads(msg.web_app_data.data)
-        pack_id, ff_id = int(d["pack_id"]), str(d["ff_id"]).strip()
+        pack_id, ff_id = int(d.get("pack_id") or 0), str(d["ff_id"]).strip()
     except (ValueError, KeyError, TypeError):
         await msg.answer("Buyurtma ma'lumoti noto'g'ri. Qaytadan urinib ko'ring.")
         return
     await state.clear()
     db.touch_user(msg.from_user.id, msg.from_user.username)
+    if not db.pack(pack_id) and d.get("title"):
+        # Page used its built-in price list: match by title, charge today's price.
+        pack_id = next((p["id"] for p in db.packs() if p["title"] == d["title"]), 0)
     if not db.pack(pack_id):
         await msg.answer("Bu paket endi mavjud emas. Do'konni qayta oching.",
                          reply_markup=main_kb(msg.from_user.id))

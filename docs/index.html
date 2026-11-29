@@ -16,6 +16,7 @@
     --gold2: #ffdd7a;
     --gold-dim: #b8902a;
     --cyan: #4fd1ff;
+    --green: #4ade80;
     --text: #eef2ff;
     --muted: #8d9bc4;
     --danger: #ff6b6b;
@@ -26,62 +27,59 @@
     font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     min-height: 100vh;
     background:
-      radial-gradient(120% 60% at 50% -10%, #1b2d63 0%, transparent 60%),
-      linear-gradient(180deg, var(--bg2), var(--bg) 40%);
-    padding: 0 16px calc(120px + env(safe-area-inset-bottom));
+      radial-gradient(120% 50% at 50% -10%, #1b2d63 0%, transparent 60%),
+      linear-gradient(180deg, var(--bg2), var(--bg) 35%);
+    padding: 0 16px calc(150px + env(safe-area-inset-bottom));
   }
-  header { text-align: center; padding: 22px 0 14px; }
+  button { font-family: inherit; }
+
+  header { display: flex; align-items: center; gap: 12px; padding: 16px 0 8px; }
   .logo {
-    width: 58px; height: 58px; margin: 0 auto 10px; border-radius: 18px;
-    display: grid; place-items: center; font-size: 30px;
+    width: 46px; height: 46px; flex: none; border-radius: 14px;
+    display: grid; place-items: center; font-size: 24px;
     background: linear-gradient(145deg, #1d2f66, #0e1838);
     border: 1px solid var(--gold-dim);
-    box-shadow: 0 0 24px rgba(245, 197, 66, .25), inset 0 0 18px rgba(79, 209, 255, .15);
+    box-shadow: 0 0 18px rgba(245, 197, 66, .22);
   }
   h1 {
-    margin: 0; font-size: 24px; font-weight: 800; letter-spacing: .5px;
+    margin: 0; font-size: 20px; font-weight: 800; letter-spacing: .5px;
     background: linear-gradient(180deg, var(--gold2), var(--gold) 60%, var(--gold-dim));
     -webkit-background-clip: text; background-clip: text; color: transparent;
   }
-  .sub { margin-top: 4px; color: var(--muted); font-size: 13px; }
-  .badges { display: flex; gap: 6px; justify-content: center; margin-top: 10px; flex-wrap: wrap; }
-  .badge {
-    font-size: 11px; padding: 4px 9px; border-radius: 999px;
-    background: rgba(79, 209, 255, .08); border: 1px solid rgba(79, 209, 255, .25); color: var(--cyan);
-  }
+  .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  h2 { font-size: 18px; margin: 18px 0 10px; color: var(--gold2); }
 
+  .view { display: none; }
+  .view.active { display: block; }
+
+  /* shop */
   .tabs {
     position: sticky; top: 0; z-index: 5; display: flex; gap: 8px; overflow-x: auto;
-    padding: 10px 0; margin: 0 -16px; padding-left: 16px; padding-right: 16px;
-    background: linear-gradient(180deg, var(--bg) 70%, transparent);
-    scrollbar-width: none;
+    margin: 0 -16px; padding: 10px 16px;
+    background: linear-gradient(180deg, var(--bg) 70%, transparent); scrollbar-width: none;
   }
   .tabs::-webkit-scrollbar { display: none; }
   .tab {
-    flex: none; padding: 9px 14px; border-radius: 12px; font: 500 14px system-ui, sans-serif;
+    flex: none; padding: 9px 14px; border-radius: 12px; font-size: 14px; font-weight: 500;
     color: var(--muted); background: var(--card); border: 1px solid var(--line); cursor: pointer;
   }
   .tab.active {
     color: #1a1300; background: linear-gradient(180deg, var(--gold2), var(--gold));
     border-color: var(--gold); font-weight: 700;
   }
-
   .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 6px; }
   .card {
     position: relative; text-align: left; padding: 14px 12px 12px; border-radius: 16px;
     background: linear-gradient(160deg, var(--card-hi), var(--card));
     border: 1px solid var(--line); color: var(--text); cursor: pointer;
-    font-family: inherit; transition: transform .12s ease, border-color .12s ease;
+    transition: transform .12s ease;
   }
   .card:active { transform: scale(.97); }
-  .card.selected {
-    border-color: var(--gold);
-    box-shadow: 0 0 0 1px var(--gold), 0 0 22px rgba(245, 197, 66, .25);
-  }
+  .card.selected { border-color: var(--gold); box-shadow: 0 0 0 1px var(--gold), 0 0 22px rgba(245,197,66,.25); }
   .card .ico { font-size: 26px; line-height: 1; }
   .card .amount { margin-top: 8px; font-size: 20px; font-weight: 800; }
   .card.long .amount { font-size: 16px; line-height: 1.25; }
-  .card .name { margin-top: 2px; font-size: 13px; color: var(--muted); min-height: 32px; }
+  .card .name { margin-top: 2px; font-size: 13px; color: var(--muted); min-height: 16px; }
   .card .price { margin-top: 8px; font-size: 15px; font-weight: 700; color: var(--gold); }
   .tag {
     position: absolute; top: 8px; right: 8px; font-size: 10px; font-weight: 700;
@@ -90,141 +88,262 @@
   }
   .tag.hot { background: linear-gradient(180deg, #ff9a5a, #ff6b3d); color: #fff; }
 
-  .form {
-    margin-top: 18px; padding: 16px; border-radius: 16px;
+  .panel {
+    margin-top: 14px; padding: 16px; border-radius: 16px;
     background: var(--card); border: 1px solid var(--line);
   }
-  .form label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 8px; }
-  .form input {
-    width: 100%; padding: 14px; border-radius: 12px; font: 600 18px system-ui, sans-serif;
-    letter-spacing: 1px; color: var(--text); background: var(--bg); border: 1px solid var(--line);
-    outline: none;
+  .panel label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+  .panel input {
+    width: 100%; padding: 14px; border-radius: 12px; font-size: 18px; font-weight: 600;
+    letter-spacing: 1px; color: var(--text); background: var(--bg); border: 1px solid var(--line); outline: none;
   }
-  .form input:focus { border-color: var(--gold); }
+  .panel input:focus { border-color: var(--gold); }
   .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
   .err { color: var(--danger); }
   .summary { margin-top: 12px; font-size: 14px; color: var(--muted); }
   .summary b { color: var(--text); }
 
+  /* orders */
+  .order {
+    display: flex; justify-content: space-between; gap: 10px; align-items: center;
+    padding: 14px; border-radius: 14px; background: var(--card); border: 1px solid var(--line); margin-bottom: 10px;
+  }
+  .order .t { font-weight: 600; font-size: 15px; }
+  .order .m { font-size: 12px; color: var(--muted); margin-top: 3px; }
+  .pill { flex: none; font-size: 11px; font-weight: 700; padding: 5px 9px; border-radius: 999px; }
+  .pill.pending { background: rgba(245,197,66,.15); color: var(--gold); }
+  .pill.paid { background: rgba(79,209,255,.15); color: var(--cyan); }
+  .pill.done { background: rgba(74,222,128,.15); color: var(--green); }
+  .pill.rejected { background: rgba(255,107,107,.15); color: var(--danger); }
+
+  /* info */
+  .steps { counter-reset: s; }
+  .step { display: flex; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .step:last-child { border-bottom: 0; }
+  .step .n {
+    flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
+    font-weight: 800; color: #1a1300; background: linear-gradient(180deg, var(--gold2), var(--gold));
+  }
+  .step .x { font-size: 14px; line-height: 1.45; }
+  .step .x b { color: var(--gold2); }
+  .feat { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px; }
+  .feat div { padding: 12px; border-radius: 14px; background: var(--card); border: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+  .feat b { display: block; font-size: 20px; margin-bottom: 4px; }
+  .faq details { padding: 12px 14px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); margin-bottom: 8px; }
+  .faq summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+  .faq p { margin: 8px 0 0; font-size: 13px; color: var(--muted); line-height: 1.5; }
+
+  /* contact */
+  .link {
+    display: flex; align-items: center; gap: 12px; width: 100%; padding: 16px; margin-bottom: 10px;
+    border-radius: 14px; background: var(--card); border: 1px solid var(--line); color: var(--text);
+    font-size: 15px; font-weight: 600; text-align: left; cursor: pointer;
+  }
+  .link .i { font-size: 22px; }
+  .link small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; margin-top: 2px; }
+
+  .empty { text-align: center; color: var(--muted); padding: 30px 10px; line-height: 1.5; }
+  .notice { font-size: 12px; color: var(--muted); margin-top: 6px; }
+
+  /* bottom nav */
+  nav.bottom {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
+    display: grid; grid-template-columns: repeat(4, 1fr);
+    padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
+    background: rgba(7, 13, 31, .96); border-top: 1px solid var(--line);
+    backdrop-filter: blur(8px);
+  }
+  nav.bottom button {
+    background: none; border: 0; color: var(--muted); font-size: 11px; padding: 6px 0; cursor: pointer;
+  }
+  nav.bottom button span { display: block; font-size: 20px; margin-bottom: 2px; filter: grayscale(.6); }
+  nav.bottom button.active { color: var(--gold); }
+  nav.bottom button.active span { filter: none; }
+
   .fallback-btn {
-    display: none; position: fixed; left: 16px; right: 16px;
-    bottom: calc(16px + env(safe-area-inset-bottom));
-    padding: 16px; border: 0; border-radius: 14px; font: 700 16px system-ui, sans-serif;
+    display: none; position: fixed; left: 16px; right: 16px; z-index: 11;
+    bottom: calc(74px + env(safe-area-inset-bottom));
+    padding: 15px; border: 0; border-radius: 14px; font-size: 16px; font-weight: 700;
     color: #1a1300; background: linear-gradient(180deg, var(--gold2), var(--gold));
   }
   .fallback-btn:disabled { opacity: .45; }
-  .empty { text-align: center; color: var(--muted); padding: 40px 0; }
 </style>
 </head>
 <body>
   <header>
     <div class="logo">💎</div>
-    <h1 id="shop">RAKHIMOV STORE</h1>
-    <div class="sub">Free Fire olmoslari · ID orqali tez to'ldirish</div>
-    <div class="badges">
-      <span class="badge">🌍 Free Fire (CIS)</span>
-      <span class="badge">⚡ Avtomatik yetkazish</span>
+    <div>
+      <h1 id="shop">RAKHIMOV STORE</h1>
+      <div class="sub">🌍 Free Fire (CIS) · ⚡ Avtomatik yetkazish</div>
     </div>
   </header>
 
-  <nav class="tabs" id="tabs"></nav>
-  <section class="grid" id="grid"></section>
+  <!-- SHOP -->
+  <section class="view active" id="v-shop">
+    <div class="tabs" id="tabs"></div>
+    <div class="grid" id="grid"></div>
+    <div class="panel">
+      <label for="ffid">🎮 Free Fire ID raqamingiz</label>
+      <input id="ffid" inputmode="numeric" autocomplete="off" placeholder="Masalan: 1234567890" maxlength="13">
+      <div class="hint" id="hint">Profilingizdagi raqamli ID (6–13 ta raqam)</div>
+      <div class="summary" id="summary">Paketni tanlang</div>
+    </div>
+    <div class="notice" id="stale" style="display:none">ℹ️ Narxlar taxminiy. Aniq narx buyurtmada ko'rsatiladi.</div>
+  </section>
 
-  <section class="form">
-    <label for="ffid">🎮 Free Fire ID raqamingiz</label>
-    <input id="ffid" inputmode="numeric" autocomplete="off" placeholder="Masalan: 1234567890" maxlength="13">
-    <div class="hint" id="hint">Profilingizdagi raqamli ID (6–13 ta raqam)</div>
-    <div class="summary" id="summary">Paketni tanlang</div>
+  <!-- ORDERS -->
+  <section class="view" id="v-orders">
+    <h2>📦 Buyurtmalarim</h2>
+    <div id="orders"></div>
+  </section>
+
+  <!-- INFO -->
+  <section class="view" id="v-info">
+    <h2>🛒 Qanday buyurtma beriladi?</h2>
+    <div class="panel steps">
+      <div class="step"><div class="n">1</div><div class="x"><b>Paketni tanlang</b> — olmos, a'zolik, Level Up yoki Evo Access.</div></div>
+      <div class="step"><div class="n">2</div><div class="x"><b>Free Fire ID</b> raqamingizni yozing. Bot akkauntingiz nomini tekshirib ko'rsatadi.</div></div>
+      <div class="step"><div class="n">3</div><div class="x">Botda ko'rsatilgan <b>kartaga to'lang</b> va chek rasmini yuboring.</div></div>
+      <div class="step"><div class="n">4</div><div class="x">To'lov tasdiqlangach olmos <b>avtomatik</b> akkauntingizga tushadi.</div></div>
+    </div>
+    <h2>✨ Nega biz?</h2>
+    <div class="feat">
+      <div><b>⚡</b>Avtomatik yetkazish</div>
+      <div><b>🔒</b>Faqat ID orqali, parol kerak emas</div>
+      <div><b>✅</b>ID oldindan tekshiriladi</div>
+      <div><b>💬</b>Tezkor yordam</div>
+    </div>
+    <h2>❓ Savollar</h2>
+    <div class="faq">
+      <details><summary>Olmos qancha vaqtda tushadi?</summary><p>To'lov tasdiqlangach odatda 1–5 daqiqada. Ba'zan 30 daqiqagacha cho'zilishi mumkin.</p></details>
+      <details><summary>Parolimni so'raysizlarmi?</summary><p>Yo'q. Faqat Free Fire ID raqamingiz kerak. Hech kimga parolingizni bermang.</p></details>
+      <details><summary>Qaysi server uchun?</summary><p>Faqat Free Fire (CIS) serveri. Boshqa region akkaunti bo'lsa, bot buni oldindan aytadi.</p></details>
+      <details><summary>ID'ni qayerdan topaman?</summary><p>O'yinda profilingizni oching — ismingiz ostidagi raqam sizning ID'ingiz.</p></details>
+      <details><summary>Chek yubormasam-chi?</summary><p>Cheksiz to'lov qabul qilinmaydi. Pul o'tkazayotganda skrinshot oling.</p></details>
+    </div>
+  </section>
+
+  <!-- CONTACT -->
+  <section class="view" id="v-contact">
+    <h2>📞 Aloqa</h2>
+    <div id="links"></div>
+    <div class="panel" style="font-size:13px;color:var(--muted);line-height:1.5">
+      Savolingiz bo'lsa, buyurtma raqamini (#) yozib murojaat qiling — tezroq yordam beramiz.
+    </div>
   </section>
 
   <button class="fallback-btn" id="fallback">Buyurtma berish</button>
 
+  <nav class="bottom" id="nav">
+    <button data-v="shop" class="active"><span>🛍</span>Do'kon</button>
+    <button data-v="orders"><span>📦</span>Buyurtmalar</button>
+    <button data-v="info"><span>ℹ️</span>Ma'lumot</button>
+    <button data-v="contact"><span>📞</span>Aloqa</button>
+  </nav>
+
 <script>
 (function () {
   var tg = window.Telegram && window.Telegram.WebApp;
+  var inTelegram = !!(tg && tg.initData);
   if (tg) {
-    tg.ready();
-    tg.expand();
+    tg.ready(); tg.expand();
     try { tg.setHeaderColor("#0c1630"); tg.setBackgroundColor("#070d1f"); } catch (e) {}
   }
 
-  // The bot passes the live price list as base64url(JSON) in ?d=:
-  // {"s": shop name, "p": [[id, title, price_som, diamonds], ...]}
-  function decode(hash) {
+  // Built-in copy of the price list, used only if the bot sent none.
+  // Orders from it are matched by title; the bot always charges its own current price.
+  var FALLBACK = {
+    s: "Rakhimov Store", c: "RAKHIMOV_24_04", ig: "rakhimov.store", o: null,
+    p: [
+      [0, "110 💎", 12000, 110], [0, "341 💎", 35000, 341],
+      [0, "572 💎 🔥 Ommabop", 56000, 572], [0, "1166 💎", 110000, 1166],
+      [0, "2398 💎", 218000, 2398], [0, "6160 💎 👑 Eng foydali", 545000, 6160],
+      [0, "🎟 Level Up Pass 6 LVL", 5000, 0], [0, "🎟 Level Up Pass 10 LVL", 8000, 0],
+      [0, "🎟 Level Up Pass 15 LVL", 8000, 0], [0, "🎟 Level Up Pass 20 LVL", 8000, 0],
+      [0, "🎟 Level Up Pass 25 LVL", 8000, 0], [0, "🎟 Level Up Pass 30 LVL", 11500, 0],
+      [0, "📅 Haftalik (Weekly Lite)", 6000, 0],
+      [0, "📅 Haftalik a'zolik (Weekly Membership)", 23000, 0],
+      [0, "🗓 Oylik a'zolik (Monthly Membership)", 80000, 0],
+      [0, "🎫 Evo Access 3 kun", 7000, 0], [0, "🎫 Evo Access 7 kun", 12000, 0],
+      [0, "🎫 Evo Access 30 kun", 34000, 0]
+    ]
+  };
+
+  // The bot passes live data as base64url(JSON) in ?d=  (Telegram owns the #fragment):
+  // {s: shop, p: [[id, title, price, diamonds]], o: [[id, title, price, status, ts]], c: support, ig: instagram}
+  function decode(str) {
     try {
-      var b64 = hash.replace(/^#/, "").replace(/-/g, "+").replace(/_/g, "/");
+      var b64 = str.replace(/^#/, "").replace(/-/g, "+").replace(/_/g, "/");
       while (b64.length % 4) b64 += "=";
       var bin = atob(b64), bytes = new Uint8Array(bin.length);
       for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       return JSON.parse(new TextDecoder().decode(bytes));
     } catch (e) { return null; }
   }
-  // Prefer ?d=... : Telegram writes its own launch params into the #fragment.
   var q = new URLSearchParams(location.search).get("d");
-  var data = (q && decode(q)) || decode(location.hash) || { s: "Rakhimov Store", p: [] };
+  var live = q && decode(q);
+  var data = live && live.p && live.p.length ? live : FALLBACK;
+  if (!live) document.getElementById("stale").style.display = "block";
   document.getElementById("shop").textContent = (data.s || "Rakhimov Store").toUpperCase();
 
   function som(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " ") + " so'm"; }
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
 
-  function category(title, diamonds) {
-    var t = title.toLowerCase();
-    if (diamonds > 0) return "dia";
+  /* ---------- views ---------- */
+  var current = "shop";
+  function show(v) {
+    current = v;
+    document.querySelectorAll(".view").forEach(function (s) { s.classList.toggle("active", s.id === "v-" + v); });
+    document.querySelectorAll("#nav button").forEach(function (b) { b.classList.toggle("active", b.dataset.v === v); });
+    window.scrollTo(0, 0);
+    update();
+    if (tg && tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
+  }
+  document.querySelectorAll("#nav button").forEach(function (b) { b.onclick = function () { show(b.dataset.v); }; });
+
+  /* ---------- shop ---------- */
+  function category(t, d) {
+    t = t.toLowerCase();
+    if (d > 0) return "dia";
     if (t.indexOf("level up") >= 0) return "lvl";
     if (t.indexOf("evo") >= 0) return "evo";
-    if (t.indexOf("weekly") >= 0 || t.indexOf("monthly") >= 0 || t.indexOf("a'zolik") >= 0 || t.indexOf("haftalik") >= 0 || t.indexOf("oylik") >= 0) return "sub";
+    if (/weekly|monthly|a'zolik|haftalik|oylik/.test(t)) return "sub";
     return "other";
   }
-  var CATS = [
-    ["dia", "💎 Olmoslar"], ["sub", "📅 A'zolik"], ["lvl", "🎟 Level Up"],
-    ["evo", "🎫 Evo Access"], ["other", "🎁 Boshqa"]
-  ];
-
+  var CATS = [["dia", "💎 Olmoslar"], ["sub", "📅 A'zolik"], ["lvl", "🎟 Level Up"], ["evo", "🎫 Evo Access"], ["other", "🎁 Boshqa"]];
   var packs = data.p.map(function (r) {
-    var title = r[1], diamonds = r[3] || 0, clean = title, tag = null;
+    var title = r[1], dia = r[3] || 0, tag = null;
     if (title.indexOf("Ommabop") >= 0) tag = ["hot", "🔥 TOP"];
     if (title.indexOf("Eng foydali") >= 0) tag = ["gold", "👑 FOYDALI"];
-    clean = title.replace(/🔥\s*Ommabop|👑\s*Eng foydali/g, "").trim();
-    var cat = category(title, diamonds);
+    var clean = title.replace(/🔥\s*Ommabop|👑\s*Eng foydali/g, "").trim();
     var ico = (clean.match(/^\p{Extended_Pictographic}/u) || [""])[0];
     var name = clean.replace(/^\p{Extended_Pictographic}️?\s*/u, "");
-    return {
-      id: r[0], title: title, price: r[2], diamonds: diamonds, cat: cat, tag: tag,
-      ico: ico || (cat === "dia" ? "💎" : "🎁"),
-      amount: diamonds ? String(diamonds) : name, long: !diamonds,
-      name: diamonds ? "olmos" : ""
-    };
+    var cat = category(title, dia);
+    return { id: r[0], title: title, price: r[2], cat: cat, tag: tag,
+             ico: ico || (cat === "dia" ? "💎" : "🎁"),
+             amount: dia ? String(dia) : name, sub: dia ? "olmos" : "", long: !dia };
   });
-
   var present = CATS.filter(function (c) { return packs.some(function (p) { return p.cat === c[0]; }); });
-  var current = present.length ? present[0][0] : null, selected = null;
-
+  var cat = present.length ? present[0][0] : null, selected = null;
   var tabs = document.getElementById("tabs"), grid = document.getElementById("grid");
+
   function renderTabs() {
     tabs.innerHTML = "";
     present.forEach(function (c) {
-      var b = document.createElement("button");
-      b.className = "tab" + (c[0] === current ? " active" : "");
-      b.textContent = c[1];
-      b.onclick = function () { current = c[0]; renderTabs(); renderGrid(); };
+      var b = el("button", "tab" + (c[0] === cat ? " active" : ""), c[1]);
+      b.onclick = function () { cat = c[0]; renderTabs(); renderGrid(); };
       tabs.appendChild(b);
     });
   }
   function renderGrid() {
     grid.innerHTML = "";
-    var list = packs.filter(function (p) { return p.cat === current; });
-    if (!list.length) {
-      grid.innerHTML = '<div class="empty" style="grid-column:1/-1">Narxlar yuklanmadi.<br>Botga <b>/start</b> yozib, «Do\'konni ochish» tugmasini qayta bosing.<br><small style="opacity:.5">v2 · q' + (location.search.length) + '</small></div>';
-      return;
-    }
-    list.forEach(function (p) {
-      var b = document.createElement("button");
-      b.className = "card" + (p.long ? " long" : "") + (selected && selected.id === p.id ? " selected" : "");
-      var tag = p.tag ? '<span class="tag ' + p.tag[0] + '">' + p.tag[1] + "</span>" : "";
-      b.innerHTML = tag + '<div class="ico"></div><div class="amount"></div><div class="name"></div><div class="price"></div>';
-      b.querySelector(".ico").textContent = p.ico;
-      b.querySelector(".amount").textContent = p.amount;
-      b.querySelector(".name").textContent = p.name;
-      b.querySelector(".price").textContent = som(p.price);
+    packs.filter(function (p) { return p.cat === cat; }).forEach(function (p) {
+      var b = el("button", "card" + (p.long ? " long" : "") + (selected === p ? " selected" : ""));
+      if (p.tag) b.appendChild(el("span", "tag " + p.tag[0], p.tag[1]));
+      b.appendChild(el("div", "ico", p.ico));
+      b.appendChild(el("div", "amount", p.amount));
+      b.appendChild(el("div", "name", p.sub));
+      b.appendChild(el("div", "price", som(p.price)));
       b.onclick = function () {
         selected = p; renderGrid(); update();
         if (tg && tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
@@ -235,35 +354,71 @@
 
   var input = document.getElementById("ffid"), hint = document.getElementById("hint"),
       summary = document.getElementById("summary"), fallback = document.getElementById("fallback");
-  function validId() { return /^\d{6,13}$/.test(input.value.replace(/\s/g, "")); }
+  function validId() { return /^\d{6,13}$/.test(input.value); }
   function update() {
-    var v = input.value.replace(/\D/g, "");
-    if (v !== input.value) input.value = v;
-    var ok = selected && validId();
-    if (input.value && !validId()) { hint.textContent = "ID 6–13 ta raqamdan iborat bo'lishi kerak"; hint.className = "hint err"; }
-    else { hint.textContent = "Profilingizdagi raqamli ID (6–13 ta raqam)"; hint.className = "hint"; }
-    summary.innerHTML = selected
-      ? "Tanlandi: <b></b> — <b></b>" : "Paketni tanlang";
+    var v = input.value.replace(/\D/g, ""); if (v !== input.value) input.value = v;
+    var bad = input.value && !validId();
+    hint.textContent = bad ? "ID 6–13 ta raqamdan iborat bo'lishi kerak" : "Profilingizdagi raqamli ID (6–13 ta raqam)";
+    hint.className = bad ? "hint err" : "hint";
+    summary.textContent = "";
     if (selected) {
-      var bs = summary.querySelectorAll("b");
-      bs[0].textContent = selected.title; bs[1].textContent = som(selected.price);
-    }
+      summary.append("Tanlandi: "); summary.appendChild(el("b", null, selected.title));
+      summary.append(" — "); summary.appendChild(el("b", null, som(selected.price)));
+    } else summary.textContent = "Paketni tanlang";
+
+    var onShop = current === "shop", ok = selected && validId();
     var label = selected ? "Buyurtma berish · " + som(selected.price) : "Paketni tanlang";
-    if (tg && tg.MainButton && tg.initData !== undefined && tg.platform !== "unknown") {
+    if (inTelegram) {
       tg.MainButton.setParams({ text: label, color: "#f5c542", text_color: "#1a1300" });
-      if (ok) { tg.MainButton.show(); tg.MainButton.enable(); } else if (selected) { tg.MainButton.show(); tg.MainButton.disable(); } else { tg.MainButton.hide(); }
+      if (onShop && selected) { tg.MainButton.show(); ok ? tg.MainButton.enable() : tg.MainButton.disable(); }
+      else tg.MainButton.hide();
     } else {
-      fallback.style.display = "block"; fallback.textContent = label; fallback.disabled = !ok;
+      fallback.style.display = onShop ? "block" : "none";
+      fallback.textContent = label; fallback.disabled = !ok;
     }
   }
   function submit() {
     if (!(selected && validId())) return;
-    var payload = JSON.stringify({ pack_id: selected.id, ff_id: input.value });
-    if (tg && tg.sendData) { tg.sendData(payload); } else { alert(payload); }
+    var payload = JSON.stringify({ pack_id: selected.id, title: selected.title, ff_id: input.value });
+    if (inTelegram) tg.sendData(payload); else alert(payload);
   }
   input.addEventListener("input", update);
   fallback.onclick = submit;
   if (tg && tg.MainButton) tg.MainButton.onClick(submit);
+
+  /* ---------- orders ---------- */
+  var ST = { pending: "⏳ Tekshirilmoqda", paid: "🚀 Yuborilmoqda", done: "✅ Yetkazildi", rejected: "❌ Rad etildi" };
+  var box = document.getElementById("orders");
+  if (!data.o) {
+    box.appendChild(el("div", "empty", "Buyurtmalarni ko'rish uchun botga /start yozib, do'konni qayta oching."));
+  } else if (!data.o.length) {
+    box.appendChild(el("div", "empty", "Hali buyurtmalaringiz yo'q. Do'kon bo'limidan birinchi buyurtmangizni bering 💎"));
+  } else {
+    data.o.forEach(function (o) {
+      var row = el("div", "order"), l = el("div");
+      l.appendChild(el("div", "t", "#" + o[0] + " · " + o[1]));
+      var d = o[4] ? new Date(o[4] * 1000) : null;
+      l.appendChild(el("div", "m", som(o[2]) + (d ? " · " + d.toLocaleDateString("uz-UZ") + " " + d.toTimeString().slice(0, 5) : "")));
+      row.appendChild(l);
+      row.appendChild(el("span", "pill " + o[3], ST[o[3]] || o[3]));
+      box.appendChild(row);
+    });
+  }
+
+  /* ---------- contact ---------- */
+  var links = document.getElementById("links");
+  function link(icon, title, sub, onClick) {
+    var b = el("button", "link"); b.appendChild(el("span", "i", icon));
+    var t = el("div", null, title); t.appendChild(el("small", null, sub)); b.appendChild(t);
+    b.onclick = onClick; links.appendChild(b);
+  }
+  function open(url, telegramLink) {
+    if (tg && telegramLink && tg.openTelegramLink) tg.openTelegramLink(url);
+    else if (tg && tg.openLink) tg.openLink(url); else window.open(url, "_blank");
+  }
+  var support = data.c || FALLBACK.c, ig = data.ig || FALLBACK.ig;
+  link("💬", "Telegram orqali yozish", "@" + support, function () { open("https://t.me/" + support, true); });
+  link("📲", "Instagram sahifamiz", "@" + ig, function () { open("https://instagram.com/" + ig, false); });
 
   renderTabs(); renderGrid(); update();
 })();
