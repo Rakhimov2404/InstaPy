@@ -5,8 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <title>Rakhimov Store</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700;800&display=swap" rel="stylesheet">
 <style>
   :root {
     --bg: #070d1f;
@@ -25,7 +23,7 @@
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; background: var(--bg); color: var(--text); }
   body {
-    font-family: "Rubik", system-ui, -apple-system, sans-serif;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     min-height: 100vh;
     background:
       radial-gradient(120% 60% at 50% -10%, #1b2d63 0%, transparent 60%),
@@ -60,7 +58,7 @@
   }
   .tabs::-webkit-scrollbar { display: none; }
   .tab {
-    flex: none; padding: 9px 14px; border-radius: 12px; font: 500 14px "Rubik", sans-serif;
+    flex: none; padding: 9px 14px; border-radius: 12px; font: 500 14px system-ui, sans-serif;
     color: var(--muted); background: var(--card); border: 1px solid var(--line); cursor: pointer;
   }
   .tab.active {
@@ -98,7 +96,7 @@
   }
   .form label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 8px; }
   .form input {
-    width: 100%; padding: 14px; border-radius: 12px; font: 600 18px "Rubik", sans-serif;
+    width: 100%; padding: 14px; border-radius: 12px; font: 600 18px system-ui, sans-serif;
     letter-spacing: 1px; color: var(--text); background: var(--bg); border: 1px solid var(--line);
     outline: none;
   }
@@ -111,7 +109,7 @@
   .fallback-btn {
     display: none; position: fixed; left: 16px; right: 16px;
     bottom: calc(16px + env(safe-area-inset-bottom));
-    padding: 16px; border: 0; border-radius: 14px; font: 700 16px "Rubik", sans-serif;
+    padding: 16px; border: 0; border-radius: 14px; font: 700 16px system-ui, sans-serif;
     color: #1a1300; background: linear-gradient(180deg, var(--gold2), var(--gold));
   }
   .fallback-btn:disabled { opacity: .45; }

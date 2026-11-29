@@ -290,7 +290,11 @@ async def process_ff_id(msg: Message, state: FSMContext, pack_id: int, ff_id: st
     player_name = None
     if yp and pack["yupay_brand"]:
         try:
-            v = await yp.validate_player(pack["yupay_brand"], ff_id)
+            await msg.bot.send_chat_action(msg.chat.id, "typing")
+        except Exception:
+            pass
+        try:
+            v = await asyncio.wait_for(yp.validate_player(pack["yupay_brand"], ff_id), 8)
         except Exception as e:  # checker down: never block the sale on it
             logging.warning("YuPay validate failed: %s", e)
             v = {"status": "error"}
