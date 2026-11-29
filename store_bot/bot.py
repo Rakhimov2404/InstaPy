@@ -109,7 +109,9 @@ def webapp_url() -> str:
     data = {"s": SHOP_NAME,
             "p": [[p["id"], p["title"], p["price"], p["diamonds"]] for p in db.packs()]}
     raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
-    return WEBAPP_URL + "#" + base64.urlsafe_b64encode(raw).decode().rstrip("=")
+    # Query string, not #fragment: Telegram puts its own launch params in the fragment.
+    sep = "&" if "?" in WEBAPP_URL else "?"
+    return WEBAPP_URL + sep + "d=" + base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
 def main_kb(user_id: int) -> ReplyKeyboardMarkup:

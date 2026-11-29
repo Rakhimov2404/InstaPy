@@ -150,7 +150,7 @@
     try { tg.setHeaderColor("#0c1630"); tg.setBackgroundColor("#070d1f"); } catch (e) {}
   }
 
-  // The bot passes the live price list in the URL hash as base64url(JSON):
+  // The bot passes the live price list as base64url(JSON) in ?d=:
   // {"s": shop name, "p": [[id, title, price_som, diamonds], ...]}
   function decode(hash) {
     try {
@@ -161,7 +161,9 @@
       return JSON.parse(new TextDecoder().decode(bytes));
     } catch (e) { return null; }
   }
-  var data = decode(location.hash) || { s: "Rakhimov Store", p: [] };
+  // Prefer ?d=... : Telegram writes its own launch params into the #fragment.
+  var q = new URLSearchParams(location.search).get("d");
+  var data = (q && decode(q)) || decode(location.hash) || { s: "Rakhimov Store", p: [] };
   document.getElementById("shop").textContent = (data.s || "Rakhimov Store").toUpperCase();
 
   function som(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " ") + " so'm"; }
