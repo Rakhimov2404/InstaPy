@@ -295,7 +295,9 @@
 <script>
 (function () {
   var tg = window.Telegram && window.Telegram.WebApp;
-  var inTelegram = !!(tg && tg.initData);
+  // initData is empty when the app is opened from a reply-keyboard button
+  // (the only launch where sendData works), so detect Telegram by platform.
+  var inTelegram = !!(tg && tg.platform && tg.platform !== "unknown");
   if (tg) {
     tg.ready(); tg.expand();
     try { tg.setHeaderColor("#0c1630"); tg.setBackgroundColor("#070d1f"); } catch (e) {}
@@ -442,7 +444,14 @@
     }
   }
   function canPayBalance() { return selected && BAL !== null && BAL >= selected.price; }
-  function send(obj) { var p = JSON.stringify(obj); if (inTelegram) tg.sendData(p); else alert(p); }
+  function send(obj) {
+    var p = JSON.stringify(obj);
+    if (!inTelegram) { alert(p); return; }
+    try { tg.sendData(p); }
+    catch (e) {
+      tg.showAlert("Buyurtma yuborilmadi. Do'konni chatdagi pastki \"🛍 Do'konni ochish\" tugmasi orqali oching.");
+    }
+  }
   function submit() {
     if (current === "balance") {
       var a = topAmount(); if (a >= MIN) send({ action: "topup", amount: a });
