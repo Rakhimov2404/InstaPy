@@ -166,3 +166,19 @@ def other_game_skus(catalog: dict, skip_slug: str):
         for p, s in fixed_skus(b):
             if game_fields(p):
                 yield b, p, s
+
+
+_IMG_KEYS = ("image_url", "icon_url", "logo_url", "image", "icon", "logo", "cover_url", "cover",
+             "picture", "thumbnail", "thumbnail_url", "avatar")
+
+
+def brand_image(brand: dict) -> str:
+    """The brand's picture URL if the catalog has one (field name varies), else ''."""
+    for obj in [brand] + list(brand.get("products") or [])[:1]:
+        for k in _IMG_KEYS:
+            v = obj.get(k)
+            if isinstance(v, dict):  # e.g. {"url": ...} or sized variants
+                v = v.get("url") or next((x for x in v.values() if isinstance(x, str)), "")
+            if isinstance(v, str) and v.startswith("https://"):
+                return v[:300]
+    return ""

@@ -103,6 +103,7 @@ class DB:
                 ("packs", "game", "TEXT"),        # NULL = Free Fire (the original packs)
                 ("packs", "fields", "TEXT"),      # JSON [[key, label], ...] the order needs
                 ("orders", "extra", "TEXT"),      # JSON fulfillment data for multi-field games
+                ("packs", "img", "TEXT"),         # game picture URL from the YuPay catalog
                 ("orders", "yupay_state", "TEXT"),
                 ("orders", "yupay_attempt", "INTEGER NOT NULL DEFAULT 0"),
                 ("orders", "player_name", "TEXT"),
@@ -150,6 +151,21 @@ class DB:
                                  "ORDER BY id").fetchall()
             return c.execute("SELECT * FROM packs WHERE active = 1 AND game = ? "
                              "ORDER BY price, id", (game,)).fetchall()
+
+    def game_images(self) -> dict:
+        """{game name: picture URL} for imported games, plus "" for Free Fire."""
+        with closing(self._conn()) as c:
+            return {r[0] or "": r[1] for r in c.execute(
+                "SELECT game, MAX(img) FROM packs WHERE active = 1 AND img IS NOT NULL "
+                "AND img != '' GROUP BY game")}
+
+    def set_game_image(self, game, url: str) -> None:
+        """Picture for one game (None = Free Fire packs)."""
+        with closing(self._conn()) as c, c:
+            if game is None:
+                c.execute("UPDATE packs SET img = ? WHERE game IS NULL", (url,))
+            else:
+                c.execute("UPDATE packs SET img = ? WHERE game = ?", (url, game))
 
     def games(self) -> list[str]:
         with closing(self._conn()) as c:

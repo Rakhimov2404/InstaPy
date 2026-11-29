@@ -244,6 +244,8 @@
     background: rgba(7, 13, 31, .55); border: 1px solid rgba(255, 255, 255, .12);
   }
   .banner .big { position: absolute; right: -6px; bottom: -18px; font-size: 92px; opacity: .22; transform: rotate(-12deg); }
+  .pic { background-size: cover !important; background-position: center !important; }
+  .ico.pic { width: 40px; height: 40px; border-radius: 10px; }
   .gsearch {
     width: 100%; margin: 0 0 14px; padding: 13px 14px; border-radius: 14px; font-size: 15px;
     border: 1px solid var(--line); background: var(--card); color: var(--text); outline: none;
@@ -479,7 +481,18 @@
     if (/weekly|monthly|a'zolik|haftalik|oylik/.test(t)) return "sub";
     return "other";
   }
-  var GAMES = data.g || [];
+  var GAMES = data.g || [], GIMG = data.gi || [];
+  function gameImg(g) { return GIMG[g + 1] || ""; }  // g = -1 is Free Fire
+  // Show a picture in a box, keeping the emoji if it fails to load.
+  function putImg(box, url) {
+    if (!url) return;
+    var im = new Image();
+    im.onload = function () {
+      box.textContent = ""; box.style.backgroundImage = "url(\"" + url.replace(/"/g, "") + "\")";
+      box.classList.add("pic");
+    };
+    im.src = url;
+  }
   var CATS = [["dia", "💎 Olmoslar"], ["sub", "📅 A'zolik"], ["lvl", "🎟 Level Up"], ["evo", "🎫 Evo Access"], ["other", "🎁 Boshqa"]];
   var packs = data.p.map(function (r) {
     var title = r[1], dia = r[3] || 0, tag = null;
@@ -517,7 +530,8 @@
     [[-1, "Free Fire", "💎"]].concat(GAMES.map(function (n, i) { return [i, n, gameIcon(n)]; }))
       .forEach(function (gm) {
         var b = el("button", "game" + (gm[0] === game ? " active" : ""));
-        b.appendChild(el("span", "gi", gm[2])); b.appendChild(document.createTextNode(gm[1]));
+        var gi = el("span", "gi", gm[2]); putImg(gi, gameImg(gm[0]));
+        b.appendChild(gi); b.appendChild(document.createTextNode(gm[1]));
         b.onclick = function () { pickGame(gm[0]); };
         gamesBox.appendChild(b);
       });
@@ -551,7 +565,9 @@
     packs.filter(function (p) { return p.game === game && p.cat === cat; }).forEach(function (p) {
       var b = el("button", "card" + (p.long ? " long" : "") + (selected === p ? " selected" : ""));
       if (p.tag) b.appendChild(el("span", "tag " + p.tag[0], p.tag[1]));
-      b.appendChild(el("div", "ico", p.ico));
+      var ico = el("div", "ico", p.ico);
+      if (p.game !== -1) putImg(ico, gameImg(p.game));
+      b.appendChild(ico);
       b.appendChild(el("div", "amount", p.amount));
       b.appendChild(el("div", "name", p.sub));
       b.appendChild(el("div", "price", som(p.price)));
@@ -752,6 +768,7 @@
       var c = TILE[i % TILE.length], b = el("button", "gtile");
       var img = el("span", "gimg", gm[2]);
       img.style.background = "linear-gradient(145deg," + c[0] + "," + c[1] + ")";
+      putImg(img, gameImg(gm[0]));
       b.appendChild(img); b.appendChild(el("span", "gname", gm[1]));
       b.onclick = function () { openGame(gm[0]); };
       b.dataset.n = gm[1].toLowerCase();

@@ -33,8 +33,8 @@ from aiogram.types import (
 from dotenv import load_dotenv
 
 from db import DB, STATUS_LABELS, TOPUP_LABELS
-from yupay import (Yupay, YupayError, fixed_skus, game_fields, match_key, other_game_skus,
-                   pick_brand, player_field)
+from yupay import (Yupay, YupayError, brand_image, fixed_skus, game_fields, match_key,
+                   other_game_skus, pick_brand, player_field)
 
 load_dotenv()
 
@@ -168,9 +168,12 @@ def webapp_url(user_id: int, game: str | None = None) -> str:
                   for t in db.user_topups(user_id, 5)]}
     if game is not None:
         data["sel"] = games.index(game) if game in games else -1
+    imgs = db.game_images()
+    if imgs:  # [Free Fire, game 0, game 1, ...]; "" = no picture
+        data["gi"] = [imgs.get("", "")] + [imgs.get(g, "") for g in games]
     url = _pack_url(data)
-    # Too big: drop the history first, then the dearest packs, until it fits.
-    for drop in ("t", "o"):
+    # Too big: drop the history first, then the pictures, then the dearest packs.
+    for drop in ("t", "o", "gi"):
         if len(url) <= URL_BUDGET:
             break
         data[drop] = []
@@ -1420,6 +1423,8 @@ async def yupay_import(msg: Message, command: CommandObject):
         await msg.answer(f"❌ Katalogni olib bo'lmadi: {esc(e)}")
         return
     counts, seen = {}, set()
+    if ff and brand_image(ff):
+        db.set_game_image(None, brand_image(ff))
     for brand, prod, sku in other_game_skus(cat, ff["slug"] if ff else ""):
         fields = game_fields(prod)
         game = brand["name"]
@@ -1432,13 +1437,16 @@ async def yupay_import(msg: Message, command: CommandObject):
                             json.dumps(fields, ensure_ascii=False), fields[0][0],
                             sku["name"], reprice)
         seen.add(sku["sku_id"])
+        if brand_image(brand):
+            db.set_game_image(game, brand_image(brand))
         c = counts.setdefault(game, {"new": 0, "repriced": 0, "kept": 0})
         c[res] += 1
     hidden = db.hide_missing_imports(seen)
     if not counts:
         await msg.answer("YuPay katalogida boshqa o'yin topilmadi.")
         return
-    lines = [f"🎮 {esc(g)}: {c['new'] + c['repriced'] + c['kept']} ta"
+    pics = db.game_images()
+    lines = [f"🎮 {esc(g)}: {c['new'] + c['repriced'] + c['kept']} ta" + (" 🖼" if pics.get(g) else "")
              + (f" (yangi: {c['new']})" if c["new"] else "") for g, c in counts.items()]
     await msg.answer(
         "✅ <b>O'yinlar ulandi</b>\n\n" + "\n".join(lines)
@@ -1450,6 +1458,26 @@ async def yupay_import(msg: Message, command: CommandObject):
                 f"<code>/yupay_import {markup:g} qayta</code>).")
         + "\n\nNarxlar: 🛠 Admin panel → 💰 Narxlarni boshqarish. "
           "Mijozlar do'konni qayta ochganda yangi o'yinlarni ko'radi.")
+
+
+@router.message(Command("rasm"))
+async def set_picture(msg: Message, command: CommandObject):
+    """/rasm O'yin nomi | https://...png  — set or replace a game's picture."""
+    if not is_admin(msg.from_user.id):
+        return
+    try:
+        name, url = [x.strip() for x in (command.args or "").rsplit("|", 1)]
+    except ValueError:
+        name, url = "", ""
+    games = db.games()
+    target = None if name.lower() in ("free fire", "ff") else next(
+        (g for g in games if g.lower() == name.lower()), "")
+    if not url.startswith("https://") or target == "":
+        await msg.answer("Format: <code>/rasm O'yin nomi | https://rasm-manzili.png</code>\n"
+                         "O'yinlar: Free Fire, " + ", ".join(esc(g) for g in games))
+        return
+    db.set_game_image(target, url[:300])
+    await msg.answer("✅ Rasm qo'yildi. Mijozlar do'konni qayta ochganda ko'radi.")
 
 
 @router.message(Command("yupay_skus"))
