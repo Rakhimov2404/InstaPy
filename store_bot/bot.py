@@ -272,9 +272,13 @@ async def start(msg: Message, state: FSMContext):
     db.touch_user(msg.from_user.id, msg.from_user.username)
     await msg.answer(
         f"💎 Assalomu alaykum! <b>{esc(SHOP_NAME)}</b>ga xush kelibsiz 👋\n\n"
-        "⚡ Free Fire olmoslarini ID orqali tez to'ldiramiz\n"
-        "🌍 Server: Free Fire (CIS)\n"
-        "🔥 Katta paket — har bir olmos arzonroq!\n\n"
+        + (("⚡ O'yinlarga ID orqali tez donat qilamiz:\n"
+            "💎 Free Fire" + "".join(f" · {esc(g)}" for g in db.games()[:6])
+            + (" va boshqalar" if len(db.games()) > 6 else "") + "\n"
+            "🤖 Avtomatik yetkazish · 🔒 Faqat ID kerak\n\n") if db.games() else
+           ("⚡ Free Fire olmoslarini ID orqali tez to'ldiramiz\n"
+            "🌍 Server: Free Fire (CIS)\n"
+            "🔥 Katta paket — har bir olmos arzonroq!\n\n"))
         + ("Pastdagi <b>🛍 Do'konni ochish</b> tugmasini bosing 👇" if WEBAPP_URL
            else "Pastdagi tugmalardan foydalaning 👇"),
         reply_markup=main_kb(msg.from_user.id),
