@@ -61,6 +61,14 @@ MARKUP_PCT = float(os.environ.get("MARKUP_PCT", "15"))
 db = DB(DB_PATH)
 yp = Yupay(YUPAY_KEY, YUPAY_URL) if YUPAY_KEY else None
 router = Router()
+NAMES: dict[int, str] = {}  # first names for the Mini App greeting (memory only)
+
+
+@router.message.outer_middleware()
+async def _remember_name(handler, event, data):
+    if event.from_user and event.from_user.first_name:
+        NAMES[event.from_user.id] = event.from_user.first_name[:24]
+    return await handler(event, data)
 
 BTN_BUY = "💎 Almaz sotib olish"
 BTN_ORDERS = "📦 Buyurtmalarim"
@@ -150,7 +158,7 @@ def webapp_url(user_id: int, game: str | None = None) -> str:
                 fsets.append(fs)
             row += [games.index(p["game"]) if p["game"] in games else 0, fsets.index(fs)]
         rows.append(row)
-    data = {"s": SHOP_NAME, "c": SUPPORT, "ig": INSTAGRAM, "p": rows,
+    data = {"s": SHOP_NAME, "c": SUPPORT, "ig": INSTAGRAM, "p": rows, "n": NAMES.get(user_id, ""),
             "g": games, "f": [json.loads(f) for f in fsets],
             "o": [[o["id"], o["pack_title"][:40], o["price"], o["status"], o["created_at"],
                    o["paid_with"]] for o in db.user_orders(user_id, 5)],
