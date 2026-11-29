@@ -42,11 +42,13 @@
     box-shadow: 0 0 18px rgba(245, 197, 66, .22);
   }
   h1 {
-    margin: 0; font-size: 20px; font-weight: 800; letter-spacing: .5px;
+    margin: 0; font-size: 18px; font-weight: 800; letter-spacing: .3px;
     background: linear-gradient(180deg, var(--gold2), var(--gold) 60%, var(--gold-dim));
     -webkit-background-clip: text; background-clip: text; color: transparent;
   }
-  .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .sub { font-size: 12px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  header > div:nth-child(2) { min-width: 0; }
+  h1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   h2 { font-size: 18px; margin: 18px 0 10px; color: var(--gold2); }
 
   .view { display: none; }
@@ -142,13 +144,37 @@
   .link .i { font-size: 22px; }
   .link small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; margin-top: 2px; }
 
+  .chip-bal {
+    margin-left: auto; flex: none; padding: 7px 11px; border-radius: 12px; font-size: 13px; font-weight: 700;
+    color: var(--gold); background: rgba(245,197,66,.1); border: 1px solid rgba(245,197,66,.35); cursor: pointer;
+  }
+  .balcard {
+    margin-top: 6px; padding: 20px; border-radius: 20px; text-align: center;
+    background: linear-gradient(150deg, #20356f, #101c3d 60%);
+    border: 1px solid var(--gold-dim); box-shadow: 0 0 30px rgba(245,197,66,.15);
+  }
+  .balcard .l { font-size: 13px; color: var(--muted); }
+  .balcard .v {
+    font-size: 34px; font-weight: 800; margin-top: 6px;
+    background: linear-gradient(180deg, var(--gold2), var(--gold)); -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .balcard .s { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .amts { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 8px; margin-bottom: 10px; }
+  .amt {
+    padding: 12px 4px; border-radius: 12px; font-size: 14px; font-weight: 700; cursor: pointer;
+    color: var(--text); background: var(--bg); border: 1px solid var(--line);
+  }
+  .amt.active { color: #1a1300; background: linear-gradient(180deg, var(--gold2), var(--gold)); border-color: var(--gold); }
+  .cardno { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .cardno code { font-size: 18px; font-weight: 700; letter-spacing: 1px; color: var(--text); font-family: ui-monospace, monospace; }
+  .copy { flex: none; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--gold); font-weight: 700; cursor: pointer; }
   .empty { text-align: center; color: var(--muted); padding: 30px 10px; line-height: 1.5; }
   .notice { font-size: 12px; color: var(--muted); margin-top: 6px; }
 
   /* bottom nav */
   nav.bottom {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
-    display: grid; grid-template-columns: repeat(4, 1fr);
+    display: grid; grid-template-columns: repeat(5, 1fr);
     padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
     background: rgba(7, 13, 31, .96); border-top: 1px solid var(--line);
     backdrop-filter: blur(8px);
@@ -174,8 +200,9 @@
     <div class="logo">💎</div>
     <div>
       <h1 id="shop">RAKHIMOV STORE</h1>
-      <div class="sub">🌍 Free Fire (CIS) · ⚡ Avtomatik yetkazish</div>
+      <div class="sub">🌍 Free Fire (CIS) · ⚡ Avtomatik</div>
     </div>
+    <button class="chip-bal" id="chip" style="display:none"></button>
   </header>
 
   <!-- SHOP -->
@@ -189,6 +216,29 @@
       <div class="summary" id="summary">Paketni tanlang</div>
     </div>
     <div class="notice" id="stale" style="display:none">ℹ️ Narxlar taxminiy. Aniq narx buyurtmada ko'rsatiladi.</div>
+  </section>
+
+  <!-- BALANCE -->
+  <section class="view" id="v-balance">
+    <div class="balcard">
+      <div class="l">👛 Balansingiz</div>
+      <div class="v" id="balv">—</div>
+      <div class="s">Balansdan bir bosishda to'laysiz — chek kutilmaydi ⚡</div>
+    </div>
+    <div class="panel">
+      <label>➕ Qancha to'ldirasiz?</label>
+      <div class="amts" id="amts"></div>
+      <input id="amt" inputmode="numeric" autocomplete="off" placeholder="Yoki summani yozing">
+      <div class="hint" id="amthint"></div>
+    </div>
+    <div class="panel">
+      <label id="cardlabel">💳 To'lov kartasi</label>
+      <div class="cardno"><code id="cardno"></code><button class="copy" id="copy">Nusxa</button></div>
+      <div class="hint" id="cardowner"></div>
+      <div class="hint">Tugmani bosgach bot sizdan <b>chek rasmini</b> so'raydi. Tekshirilgach summa balansga tushadi.</div>
+    </div>
+    <h2>🧾 To'ldirishlar</h2>
+    <div id="topups"></div>
   </section>
 
   <!-- ORDERS -->
@@ -236,7 +286,8 @@
 
   <nav class="bottom" id="nav">
     <button data-v="shop" class="active"><span>🛍</span>Do'kon</button>
-    <button data-v="orders"><span>📦</span>Buyurtmalar</button>
+    <button data-v="balance"><span>👛</span>Balans</button>
+    <button data-v="orders"><span>📦</span>Buyurtma</button>
     <button data-v="info"><span>ℹ️</span>Ma'lumot</button>
     <button data-v="contact"><span>📞</span>Aloqa</button>
   </nav>
@@ -364,27 +415,86 @@
     if (selected) {
       summary.append("Tanlandi: "); summary.appendChild(el("b", null, selected.title));
       summary.append(" — "); summary.appendChild(el("b", null, som(selected.price)));
+      if (BAL !== null) {
+        summary.appendChild(document.createElement("br"));
+        summary.append(canPayBalance() ? "💰 Balansdan to'lanadi (balans: " + som(BAL) + ")"
+                                       : "👛 Balans: " + som(BAL) + " — kartaga to'lab chek yuborasiz");
+      }
     } else summary.textContent = "Paketni tanlang";
 
-    var onShop = current === "shop", ok = selected && validId();
-    var label = selected ? "Buyurtma berish · " + som(selected.price) : "Paketni tanlang";
+    var label, ok, show;
+    if (current === "balance") {
+      var a = topAmount();
+      ok = a >= MIN; show = true;
+      label = a ? "Hisobni to'ldirish · " + som(a) : "Summani tanlang";
+    } else if (current === "shop") {
+      ok = selected && validId(); show = !!selected;
+      label = !selected ? "Paketni tanlang"
+        : (canPayBalance() ? "💰 Balansdan to'lash · " : "Buyurtma berish · ") + som(selected.price);
+    } else { show = false; }
     if (inTelegram) {
-      tg.MainButton.setParams({ text: label, color: "#f5c542", text_color: "#1a1300" });
-      if (onShop && selected) { tg.MainButton.show(); ok ? tg.MainButton.enable() : tg.MainButton.disable(); }
+      tg.MainButton.setParams({ text: label || "", color: "#f5c542", text_color: "#1a1300" });
+      if (show) { tg.MainButton.show(); ok ? tg.MainButton.enable() : tg.MainButton.disable(); }
       else tg.MainButton.hide();
     } else {
-      fallback.style.display = onShop ? "block" : "none";
-      fallback.textContent = label; fallback.disabled = !ok;
+      fallback.style.display = show ? "block" : "none";
+      fallback.textContent = label || ""; fallback.disabled = !ok;
     }
   }
+  function canPayBalance() { return selected && BAL !== null && BAL >= selected.price; }
+  function send(obj) { var p = JSON.stringify(obj); if (inTelegram) tg.sendData(p); else alert(p); }
   function submit() {
+    if (current === "balance") {
+      var a = topAmount(); if (a >= MIN) send({ action: "topup", amount: a });
+      return;
+    }
     if (!(selected && validId())) return;
-    var payload = JSON.stringify({ pack_id: selected.id, title: selected.title, ff_id: input.value });
-    if (inTelegram) tg.sendData(payload); else alert(payload);
+    var o = { pack_id: selected.id, title: selected.title, ff_id: input.value };
+    if (canPayBalance()) o.pay = "balance";
+    send(o);
   }
   input.addEventListener("input", update);
   fallback.onclick = submit;
   if (tg && tg.MainButton) tg.MainButton.onClick(submit);
+
+  /* ---------- balance ---------- */
+  var BAL = typeof data.b === "number" ? data.b : null, MIN = data.m || 5000;
+  var chip = document.getElementById("chip");
+  if (BAL !== null) { chip.style.display = "block"; chip.textContent = "👛 " + som(BAL); chip.onclick = function () { show("balance"); }; }
+  document.getElementById("balv").textContent = BAL !== null ? som(BAL) : "—";
+  var amtInput = document.getElementById("amt"), amtsBox = document.getElementById("amts"), chosen = 0;
+  [20000, 50000, 100000, 200000, 500000, 1000000].forEach(function (a) {
+    var b = el("button", "amt", som(a).replace(" so'm", ""));
+    b.onclick = function () { chosen = a; amtInput.value = ""; renderAmts(); update(); };
+    b.dataset.a = a; amtsBox.appendChild(b);
+  });
+  function renderAmts() { amtsBox.querySelectorAll(".amt").forEach(function (b) { b.classList.toggle("active", +b.dataset.a === chosen); }); }
+  function topAmount() { var v = parseInt(amtInput.value.replace(/\D/g, ""), 10); return v || chosen || 0; }
+  amtInput.addEventListener("input", function () {
+    var v = amtInput.value.replace(/\D/g, ""); if (v !== amtInput.value) amtInput.value = v;
+    if (v) { chosen = 0; renderAmts(); }
+    var a = topAmount(), h = document.getElementById("amthint");
+    h.textContent = a && a < MIN ? "Kamida " + som(MIN) : ""; h.className = "hint err";
+    update();
+  });
+  var k = data.k || [];
+  document.getElementById("cardno").textContent = k[0] || "Karta botda ko'rsatiladi";
+  document.getElementById("cardowner").textContent = [k[1], k[2], k[3] ? "📱 " + k[3] : ""].filter(Boolean).join(" · ");
+  document.getElementById("copy").onclick = function () {
+    var t = (k[0] || "").replace(/\s/g, ""), b = this;
+    if (navigator.clipboard && t) navigator.clipboard.writeText(t).then(function () { b.textContent = "✓"; setTimeout(function () { b.textContent = "Nusxa"; }, 1500); });
+  };
+  var TS = { pending: "⏳ Tekshirilmoqda", approved: "✅ Tushdi", rejected: "❌ Rad etildi" };
+  var TC = { pending: "pending", approved: "done", rejected: "rejected" };
+  var tbox = document.getElementById("topups");
+  if (!data.t || !data.t.length) tbox.appendChild(el("div", "empty", "Hali to'ldirishlar yo'q"));
+  else data.t.forEach(function (t) {
+    var row = el("div", "order"), l = el("div");
+    l.appendChild(el("div", "t", "#" + t[0] + " · +" + som(t[1])));
+    l.appendChild(el("div", "m", new Date(t[3] * 1000).toLocaleString("uz-UZ").slice(0, 17)));
+    row.appendChild(l); row.appendChild(el("span", "pill " + (TC[t[2]] || ""), TS[t[2]] || t[2]));
+    tbox.appendChild(row);
+  });
 
   /* ---------- orders ---------- */
   var ST = { pending: "⏳ Tekshirilmoqda", paid: "🚀 Yuborilmoqda", done: "✅ Yetkazildi", rejected: "❌ Rad etildi" };
@@ -396,7 +506,7 @@
   } else {
     data.o.forEach(function (o) {
       var row = el("div", "order"), l = el("div");
-      l.appendChild(el("div", "t", "#" + o[0] + " · " + o[1]));
+      l.appendChild(el("div", "t", "#" + o[0] + " · " + o[1] + (o[5] === "balance" ? " · 💰" : "")));
       var d = o[4] ? new Date(o[4] * 1000) : null;
       l.appendChild(el("div", "m", som(o[2]) + (d ? " · " + d.toLocaleDateString("uz-UZ") + " " + d.toTimeString().slice(0, 5) : "")));
       row.appendChild(l);

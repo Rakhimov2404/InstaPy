@@ -34,6 +34,12 @@ STATUS_LABELS = {
     "rejected": "❌ Rad etildi",
 }
 
+TOPUP_LABELS = {
+    "pending": "⏳ Tekshirilmoqda",
+    "approved": "✅ Hisobga tushdi",
+    "rejected": "❌ Rad etildi",
+}
+
 
 class DB:
     def __init__(self, path: str):
@@ -52,6 +58,25 @@ class DB:
                     id INTEGER PRIMARY KEY,
                     username TEXT,
                     first_seen INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS ledger (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    amount INTEGER NOT NULL,
+                    kind TEXT NOT NULL,
+                    ref INTEGER,
+                    created_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS ledger_user ON ledger(user_id);
+                CREATE TABLE IF NOT EXISTS topups (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    username TEXT,
+                    amount INTEGER NOT NULL,
+                    receipt_file_id TEXT,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS orders (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -78,6 +103,7 @@ class DB:
                 ("orders", "yupay_state", "TEXT"),
                 ("orders", "yupay_attempt", "INTEGER NOT NULL DEFAULT 0"),
                 ("orders", "player_name", "TEXT"),
+                ("orders", "paid_with", "TEXT NOT NULL DEFAULT 'card'"),
             ]:
                 cols = [r[1] for r in c.execute(f"PRAGMA table_info({table})")]
                 if col not in cols:
@@ -219,6 +245,132 @@ class DB:
                 "SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT ?",
                 (user_id, limit),
             ).fetchall()
+
+    # ---- balance (ledger: every movement is a signed row; balance = sum) ----
+    def balance(self, user_id: int) -> int:
+        with closing(self._conn()) as c:
+            return c.execute("SELECT COALESCE(SUM(amount), 0) FROM ledger WHERE user_id = ?",
+                             (user_id,)).fetchone()[0]
+
+    def ledger_add(self, user_id: int, amount: int, kind: str, ref=None) -> int:
+        with closing(self._conn()) as c, c:
+            c.execute("INSERT INTO ledger (user_id, amount, kind, ref, created_at) "
+                      "VALUES (?, ?, ?, ?, ?)", (user_id, amount, kind, ref, int(time.time())))
+            return c.execute("SELECT COALESCE(SUM(amount), 0) FROM ledger WHERE user_id = ?",
+                             (user_id,)).fetchone()[0]
+
+    def user_ledger(self, user_id: int, limit: int = 10):
+        with closing(self._conn()) as c:
+            return c.execute("SELECT * FROM ledger WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+                             (user_id, limit)).fetchall()
+
+    def total_balances(self) -> int:
+        with closing(self._conn()) as c:
+            return c.execute("SELECT COALESCE(SUM(amount), 0) FROM ledger").fetchone()[0]
+
+    def buy_with_balance(self, user_id, username, pack, ff_id, player_name=None):
+        """Atomically charge the balance and create a paid order. None if too little."""
+        now = int(time.time())
+        conn = self._conn()
+        conn.isolation_level = None
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            bal = conn.execute("SELECT COALESCE(SUM(amount), 0) FROM ledger WHERE user_id = ?",
+                               (user_id,)).fetchone()[0]
+            if bal < pack["price"]:
+                conn.execute("ROLLBACK")
+                return None
+            cur = conn.execute(
+                """INSERT INTO orders (user_id, username, pack_id, pack_title, price, ff_id,
+                       receipt_file_id, status, created_at, updated_at, player_name, paid_with)
+                   VALUES (?, ?, ?, ?, ?, ?, NULL, 'paid', ?, ?, ?, 'balance')""",
+                (user_id, username, pack["id"], pack["title"], pack["price"], ff_id,
+                 now, now, player_name))
+            order_id = cur.lastrowid
+            conn.execute("INSERT INTO ledger (user_id, amount, kind, ref, created_at) "
+                         "VALUES (?, ?, 'order', ?, ?)", (user_id, -pack["price"], order_id, now))
+            conn.execute("COMMIT")
+            return order_id
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+    def refund_order(self, order_id: int) -> bool:
+        """Cancel a paid order and return its price to the buyer's balance (once)."""
+        now = int(time.time())
+        conn = self._conn()
+        conn.isolation_level = None
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            o = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+            if not o or o["status"] != "paid":
+                conn.execute("ROLLBACK")
+                return False
+            conn.execute("UPDATE orders SET status = 'rejected', updated_at = ? WHERE id = ?",
+                         (now, order_id))
+            conn.execute("INSERT INTO ledger (user_id, amount, kind, ref, created_at) "
+                         "VALUES (?, ?, 'refund', ?, ?)", (o["user_id"], o["price"], order_id, now))
+            conn.execute("COMMIT")
+            return True
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+    # ---- top-ups ----
+    def create_topup(self, user_id, username, amount, receipt_file_id) -> int:
+        now = int(time.time())
+        with closing(self._conn()) as c, c:
+            return c.execute(
+                "INSERT INTO topups (user_id, username, amount, receipt_file_id, status, "
+                "created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', ?, ?)",
+                (user_id, username, amount, receipt_file_id, now, now)).lastrowid
+
+    def topup(self, topup_id: int):
+        with closing(self._conn()) as c:
+            return c.execute("SELECT * FROM topups WHERE id = ?", (topup_id,)).fetchone()
+
+    def user_topups(self, user_id: int, limit: int = 5):
+        with closing(self._conn()) as c:
+            return c.execute("SELECT * FROM topups WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+                             (user_id, limit)).fetchall()
+
+    def approve_topup(self, topup_id: int, amount: int | None = None) -> bool:
+        """pending -> approved and credit the balance, atomically and only once."""
+        now = int(time.time())
+        conn = self._conn()
+        conn.isolation_level = None
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            t = conn.execute("SELECT * FROM topups WHERE id = ?", (topup_id,)).fetchone()
+            if not t or t["status"] != "pending":
+                conn.execute("ROLLBACK")
+                return False
+            amt = amount if amount is not None else t["amount"]
+            conn.execute("UPDATE topups SET status = 'approved', amount = ?, updated_at = ? "
+                         "WHERE id = ?", (amt, now, topup_id))
+            conn.execute("INSERT INTO ledger (user_id, amount, kind, ref, created_at) "
+                         "VALUES (?, ?, 'topup', ?, ?)", (t["user_id"], amt, topup_id, now))
+            conn.execute("COMMIT")
+            return True
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+    def reject_topup(self, topup_id: int) -> bool:
+        with closing(self._conn()) as c, c:
+            return c.execute("UPDATE topups SET status = 'rejected', updated_at = ? "
+                             "WHERE id = ? AND status = 'pending'",
+                             (int(time.time()), topup_id)).rowcount > 0
+
+    def open_topups(self):
+        with closing(self._conn()) as c:
+            return c.execute("SELECT * FROM topups WHERE status = 'pending' ORDER BY id").fetchall()
 
     def open_orders(self):
         with closing(self._conn()) as c:

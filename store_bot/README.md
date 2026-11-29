@@ -72,3 +72,11 @@ botga qaytaradi va bot odatdagidek davom etadi.
 1. GitHub → Settings → Pages → Branch: `claude/rc-configuration-u04hmr`, folder: `/docs` → Save.
 2. `.env` ga `WEBAPP_URL=https://<login>.github.io/InstaPy/` yozing va botni qayta ishga tushiring.
 3. Pastki menyuda **🛍 Do'konni ochish** tugmasi paydo bo'ladi.
+
+## Mijoz balansi
+
+- **💰 Balans** tugmasi (botda va mini ilovada): balans, hisobni to'ldirish, tarix.
+- To'ldirish: mijoz summani tanlaydi → kartaga o'tkazadi → chek yuboradi → admin **✅ Pul keldi** ni bosadi → summa balansga tushadi.
+- Xarid: balans yetsa, **💰 Balansdan to'lash** — chek kutilmaydi, YuPay ulangan bo'lsa almaz darhol avtomatik ketadi.
+- YuPay yetkaza olmasa, admin **↩️ Balansga qaytarish** bilan pulni qaytaradi.
+- Admin: `/topups` (kutilayotganlar), `/addbal USER_ID SUMMA` (tuzatish), statistika jami balanslarni ko'rsatadi.
