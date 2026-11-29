@@ -117,44 +117,74 @@ def is_admin(user_id: int) -> bool:
 BTN_WEBAPP = "🛍 Do'konni ochish"
 
 
-def webapp_url(user_id: int) -> str:
-    """Mini App URL carrying the live price list and this user's last orders."""
-    games, fsets, rows = [], [], []
-    for p in db.packs():
+# Telegram rejects a keyboard whose button URL is too long ("reply markup is too long"),
+# so one button carries one game's packs at most, and we stay well under this size.
+URL_BUDGET = int(os.environ.get("WEBAPP_URL_BUDGET", "1800"))
+
+
+def _pack_url(data: dict) -> str:
+    raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+    # Query string, not #fragment: Telegram puts its own launch params in the fragment.
+    sep = "&" if "?" in WEBAPP_URL else "?"
+    key = "d"
+    z = zlib.compressobj(9, zlib.DEFLATED, -15)
+    packed = z.compress(raw) + z.flush()
+    if len(packed) < len(raw) * 0.8:  # raw deflate when it pays off
+        raw, key = packed, "z"
+    return WEBAPP_URL + sep + key + "=" + base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def webapp_url(user_id: int, game: str | None = None) -> str:
+    """Mini App URL with the prices of ONE game (None = Free Fire), the names of the
+    other games, and this user's balance and last orders.
+
+    Picking another game in the app asks the bot for that game's button.
+    """
+    games = db.games()
+    fsets, rows = [], []
+    for p in db.packs(game):
         row = [p["id"], p["title"], p["price"], p["diamonds"]]
         if p["game"]:
-            if p["game"] not in games:
-                games.append(p["game"])
             fs = p["fields"] or "[]"
             if fs not in fsets:
                 fsets.append(fs)
-            row += [games.index(p["game"]), fsets.index(fs)]
+            row += [games.index(p["game"]) if p["game"] in games else 0, fsets.index(fs)]
         rows.append(row)
     data = {"s": SHOP_NAME, "c": SUPPORT, "ig": INSTAGRAM, "p": rows,
             "g": games, "f": [json.loads(f) for f in fsets],
-            "o": [[o["id"], o["pack_title"], o["price"], o["status"], o["created_at"],
+            "o": [[o["id"], o["pack_title"][:40], o["price"], o["status"], o["created_at"],
                    o["paid_with"]] for o in db.user_orders(user_id, 5)],
             "b": db.balance(user_id), "m": MIN_TOPUP,
             "k": [CARD_NUMBER, CARD_OWNER, CARD_BANK, CARD_PHONE],
             "t": [[t["id"], t["amount"], t["status"], t["created_at"]]
                   for t in db.user_topups(user_id, 5)]}
-    raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
-    # Query string, not #fragment: Telegram puts its own launch params in the fragment.
-    sep = "&" if "?" in WEBAPP_URL else "?"
-    key = "d"
-    if len(raw) > 2500:  # many games: raw deflate keeps the URL short
-        z = zlib.compressobj(9, zlib.DEFLATED, -15)
-        raw, key = z.compress(raw) + z.flush(), "z"
-    return WEBAPP_URL + sep + key + "=" + base64.urlsafe_b64encode(raw).decode().rstrip("=")
+    if game is not None:
+        data["sel"] = games.index(game) if game in games else -1
+    url = _pack_url(data)
+    # Too big: drop the history first, then the dearest packs, until it fits.
+    for drop in ("t", "o"):
+        if len(url) <= URL_BUDGET:
+            break
+        data[drop] = []
+        url = _pack_url(data)
+    while len(url) > URL_BUDGET and len(data["p"]) > 1:
+        data["p"] = sorted(data["p"], key=lambda r: r[2])[:max(1, len(data["p"]) * 4 // 5)]
+        url = _pack_url(data)
+    return url
 
 
-def main_kb(user_id: int) -> ReplyKeyboardMarkup:
+def main_kb(user_id: int, game: str | None = None) -> ReplyKeyboardMarkup:
     rows = list(_MAIN_ROWS)
     if WEBAPP_URL:
-        # The Mini App is the whole store: one button, rebuilt on every send so it
-        # always carries current prices, balance and orders. Must stay a reply-keyboard
-        # button — only those can send the order back to the bot (web_app_data).
-        rows = [[KeyboardButton(text=BTN_WEBAPP, web_app=WebAppInfo(url=webapp_url(user_id)))]]
+        # The Mini App is the whole store: rebuilt on every send so it always carries
+        # current prices, balance and orders. Must stay a reply-keyboard button —
+        # only those can send the order back to the bot (web_app_data).
+        if game is None:
+            rows = [[KeyboardButton(text=BTN_WEBAPP, web_app=WebAppInfo(url=webapp_url(user_id)))]]
+        else:
+            rows = [[KeyboardButton(text=f"🛍 {game}"[:40],
+                                    web_app=WebAppInfo(url=webapp_url(user_id, game)))],
+                    [KeyboardButton(text=BTN_WEBAPP, web_app=WebAppInfo(url=webapp_url(user_id)))]]
     if is_admin(user_id):
         rows = rows + [[KeyboardButton(text=BTN_ADMIN)]]
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
@@ -336,6 +366,15 @@ async def from_webapp(msg: Message, state: FSMContext):
     """Order sent from the Mini App: {"pack_id": int, "ff_id": "digits"}."""
     try:
         d = json.loads(msg.web_app_data.data)
+        if d.get("action") == "game":
+            await state.clear()
+            name = str(d.get("name") or "")
+            game = name if name in db.games() else None
+            await msg.answer(
+                (f"🎮 <b>{esc(game)}</b> do'koni tayyor — pastdagi tugmani bosing 👇" if game
+                 else "💎 Free Fire do'koni — pastdagi tugmani bosing 👇"),
+                reply_markup=main_kb(msg.from_user.id, game))
+            return
         if d.get("action") == "topup":
             await state.clear()
             db.touch_user(msg.from_user.id, msg.from_user.username)

@@ -438,14 +438,16 @@
     gamesBox.style.display = "flex"; gamesBox.innerHTML = "";
     [[-1, "Free Fire", "💎"]].concat(GAMES.map(function (n, i) { return [i, n, gameIcon(n)]; }))
       .forEach(function (gm) {
-        if (gm[0] >= 0 && !packs.some(function (p) { return p.game === gm[0]; })) return;
         var b = el("button", "game" + (gm[0] === game ? " active" : ""));
         b.appendChild(el("span", "gi", gm[2])); b.appendChild(document.createTextNode(gm[1]));
         b.onclick = function () { pickGame(gm[0]); };
         gamesBox.appendChild(b);
       });
   }
-  function pickGame(g) {
+  function hasPacks(g) { return packs.some(function (p) { return p.game === g; }); }
+  function pickGame(g, first) {
+    // This page carries one game's prices; for another one the bot sends its own button.
+    if (!first && !hasPacks(g)) { send({ action: "game", name: g === -1 ? "" : GAMES[g] }); return; }
     game = g; selected = null;
     present = g === -1
       ? CATS.filter(function (c) { return packs.some(function (p) { return p.game === -1 && p.cat === c[0]; }); })
@@ -646,7 +648,7 @@
   link("💬", "Telegram orqali yozish", "@" + support, function () { open("https://t.me/" + support, true); });
   link("📲", "Instagram sahifamiz", "@" + ig, function () { open("https://instagram.com/" + ig, false); });
 
-  pickGame(-1);
+  pickGame(typeof data.sel === "number" && hasPacks(data.sel) ? data.sel : -1, true);
   }
 })();
 </script>
