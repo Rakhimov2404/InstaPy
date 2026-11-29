@@ -68,6 +68,20 @@ class DB:
                 );
                 """
             )
+            # Columns added later: link packs to YuPay SKUs, track auto-delivery.
+            for table, col, decl in [
+                ("packs", "yupay_sku_id", "TEXT"),
+                ("packs", "yupay_price", "TEXT"),
+                ("packs", "yupay_brand", "TEXT"),
+                ("packs", "yupay_field", "TEXT"),
+                ("packs", "yupay_name", "TEXT"),
+                ("orders", "yupay_state", "TEXT"),
+                ("orders", "yupay_attempt", "INTEGER NOT NULL DEFAULT 0"),
+                ("orders", "player_name", "TEXT"),
+            ]:
+                cols = [r[1] for r in c.execute(f"PRAGMA table_info({table})")]
+                if col not in cols:
+                    c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
             if c.execute("SELECT COUNT(*) FROM packs").fetchone()[0] == 0:
                 c.executemany(
                     "INSERT INTO packs (title, diamonds, price) VALUES (?, ?, ?)",
@@ -137,6 +151,15 @@ class DB:
                 "INSERT INTO packs (title, diamonds, price) VALUES (?, ?, ?)", packs
             )
 
+    def link_pack(self, pack_id: int, sku_id, price, brand, field, name) -> bool:
+        with closing(self._conn()) as c, c:
+            cur = c.execute(
+                "UPDATE packs SET yupay_sku_id = ?, yupay_price = ?, yupay_brand = ?, "
+                "yupay_field = ?, yupay_name = ? WHERE id = ?",
+                (sku_id, price, brand, field, name, pack_id),
+            )
+            return cur.rowcount > 0
+
     def delete_pack(self, pack_id: int) -> bool:
         with closing(self._conn()) as c, c:
             cur = c.execute(
@@ -145,15 +168,16 @@ class DB:
             return cur.rowcount > 0
 
     # ---- orders ----
-    def create_order(self, user_id, username, pack, ff_id, receipt_file_id) -> int:
+    def create_order(self, user_id, username, pack, ff_id, receipt_file_id,
+                     player_name=None) -> int:
         now = int(time.time())
         with closing(self._conn()) as c, c:
             cur = c.execute(
                 """INSERT INTO orders (user_id, username, pack_id, pack_title, price,
-                       ff_id, receipt_file_id, status, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
+                       ff_id, receipt_file_id, status, created_at, updated_at, player_name)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)""",
                 (user_id, username, pack["id"], pack["title"], pack["price"],
-                 ff_id, receipt_file_id, now, now),
+                 ff_id, receipt_file_id, now, now, player_name),
             )
             return cur.lastrowid
 
@@ -174,6 +198,20 @@ class DB:
                 (new, int(time.time()), order_id, *expected),
             )
             return cur.rowcount > 0
+
+    def set_yupay(self, order_id: int, state, attempt: int | None = None) -> None:
+        with closing(self._conn()) as c, c:
+            if attempt is None:
+                c.execute("UPDATE orders SET yupay_state = ? WHERE id = ?", (state, order_id))
+            else:
+                c.execute("UPDATE orders SET yupay_state = ?, yupay_attempt = ? WHERE id = ?",
+                          (state, attempt, order_id))
+
+    def yupay_inflight(self):
+        with closing(self._conn()) as c:
+            return c.execute(
+                "SELECT * FROM orders WHERE yupay_state IN ('sent', 'sending') AND status = 'paid'"
+            ).fetchall()
 
     def user_orders(self, user_id: int, limit: int = 10):
         with closing(self._conn()) as c:

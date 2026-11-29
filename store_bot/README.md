@@ -51,3 +51,14 @@ python bot.py
 
 **Muhim:** bitta bot tokeni bilan bir vaqtda faqat bitta dastur ishlay oladi. Agar Claude'ning
 Telegram kanali shu tokenda ishlayotgan bo'lsa, Claude'ni boshqa botga o'tkazing.
+
+## YuPay avtomatik yetkazish
+
+`.env` faylida `YUPAY_KEY=ypk_...` bo'lsa:
+1. Botga `/yupay` yozing: balans ko'rinadi.
+2. `/yupay_sync` — paketlaringiz YuPay paketlariga avtomatik bog'lanadi.
+   Bog'lanmaganlarini `/yupay_skus` va `/yupay_link PAKET_ID SKU_KOD` bilan bog'lang.
+3. Shundan keyin:
+   - mijoz ID yuborganda bot uni YuPay orqali tekshiradi (noto'g'ri ID / boshqa region rad etiladi, akkaunt nomi ko'rsatiladi);
+   - siz **✅ To'lov keldi** ni bossangiz, buyurtma YuPay'ga ketadi, almaz tushgach mijozga avtomatik xabar boradi;
+   - balans yetmasa yoki xato bo'lsa, sizga **🔁 Qayta urinish** tugmasi bilan xabar keladi. Qayta urinish bir buyurtmani ikki marta to'lamaydi.

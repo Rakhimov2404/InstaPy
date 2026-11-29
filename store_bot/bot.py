@@ -28,6 +28,7 @@ from aiogram.types import (
 from dotenv import load_dotenv
 
 from db import DB, STATUS_LABELS
+from yupay import Yupay, YupayError, fixed_skus, match_key, pick_brand, player_field
 
 load_dotenv()
 
@@ -41,8 +42,14 @@ SUPPORT = os.environ.get("SUPPORT_USERNAME", "")
 INSTAGRAM = os.environ.get("INSTAGRAM", "")
 SHOP_NAME = os.environ.get("SHOP_NAME", "Rakhimov Store")
 DB_PATH = os.environ.get("DB_PATH", "store.db")
+YUPAY_KEY = os.environ.get("YUPAY_KEY", "").strip()
+YUPAY_BRAND = os.environ.get("YUPAY_BRAND", "").strip()
+YUPAY_URL = os.environ.get("YUPAY_URL", "https://api.yupay.uz")
+YUPAY_POLL_SECONDS = int(os.environ.get("YUPAY_POLL_SECONDS", "15"))
+YUPAY_POLL_MINUTES = int(os.environ.get("YUPAY_POLL_MINUTES", "45"))
 
 db = DB(DB_PATH)
+yp = Yupay(YUPAY_KEY, YUPAY_URL) if YUPAY_KEY else None
 router = Router()
 
 BTN_BUY = "💎 Almaz sotib olish"
@@ -110,9 +117,11 @@ def admin_kb(order_id: int, status: str) -> InlineKeyboardMarkup | None:
             InlineKeyboardButton(text="❌ Rad etish", callback_data=f"no:{order_id}"),
         ]])
     if status == "paid":
-        return InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="🎁 Almaz yuborildi", callback_data=f"done:{order_id}"),
-        ]])
+        rows = [[InlineKeyboardButton(text="🎁 Almaz yuborildi (qo'lda)", callback_data=f"done:{order_id}")]]
+        if yp:
+            rows.append([InlineKeyboardButton(text="🤖 YuPay orqali yuborish / tekshirish",
+                                              callback_data=f"yp:go:{order_id}")])
+        return InlineKeyboardMarkup(inline_keyboard=rows)
     return None
 
 
@@ -123,9 +132,22 @@ def order_text(o) -> str:
         f"👤 Mijoz: {who} (<code>{o['user_id']}</code>)\n"
         f"💎 Paket: {esc(o['pack_title'])}\n"
         f"💰 Summa: {som(o['price'])}\n"
-        f"🎮 Free Fire ID: <code>{esc(o['ff_id'])}</code>\n"
+        f"🎮 Free Fire ID: <code>{esc(o['ff_id'])}</code>"
+        + (f" ({esc(o['player_name'])})" if o["player_name"] else "") + "\n"
         f"📌 Holat: {STATUS_LABELS[o['status']]}"
+        + (f"\n🤖 YuPay: {YP_LABELS.get(o['yupay_state'], o['yupay_state'])}"
+           if o["yupay_state"] else "")
     )
+
+
+YP_LABELS = {
+    "sending": "yuborilmoqda",
+    "sent": "buyurtma berildi, yetkazilishi kutilmoqda",
+    "delivered": "✅ yetkazildi",
+    "failed": "❌ bajarilmadi",
+    "nofunds": "⚠️ balans yetarli emas",
+    "error": "⚠️ xato",
+}
 
 
 # ---------------- customer side ----------------
@@ -217,14 +239,32 @@ async def got_ff_id(msg: Message, state: FSMContext):
         await state.clear()
         await msg.answer("Paket topilmadi, qaytadan tanlang.", reply_markup=main_kb(msg.from_user.id))
         return
-    await state.update_data(ff_id=ff_id)
+    player_name = None
+    if yp and pack["yupay_brand"]:
+        try:
+            v = await yp.validate_player(pack["yupay_brand"], ff_id)
+        except Exception as e:  # checker down: never block the sale on it
+            logging.warning("YuPay validate failed: %s", e)
+            v = {"status": "error"}
+        if v.get("status") == "invalid":
+            if v.get("reason") == "wrong_region":
+                await msg.answer("❌ Bu akkaunt boshqa server (region)da. Biz faqat "
+                                 "<b>Free Fire (CIS)</b> serveriga to'ldiramiz.\n"
+                                 "ID'ni tekshirib, qaytadan yuboring:")
+            else:
+                await msg.answer("❌ Bunday Free Fire ID topilmadi. Tekshirib, qaytadan yuboring:")
+            return
+        if v.get("status") == "valid":
+            player_name = v.get("name")
+    await state.update_data(ff_id=ff_id, player_name=player_name)
     await state.set_state(Buy.receipt)
     bank = f" ({esc(CARD_BANK)})" if CARD_BANK else ""
     owner = f"\n👤 {esc(CARD_OWNER)}" if CARD_OWNER else ""
     phone = f"\n📱 Ulangan raqam: {esc(CARD_PHONE)}" if CARD_PHONE else ""
     await msg.answer(
         f"🧾 <b>Buyurtma:</b> {esc(pack['title'])}\n"
-        f"🎮 ID: <code>{ff_id}</code>\n"
+        f"🎮 ID: <code>{ff_id}</code>"
+        + (f"\n👤 Akkaunt: <b>{esc(player_name)}</b>" if player_name else "") + "\n"
         f"💰 To'lov: <b>{som(pack['price'])}</b>\n\n"
         f"💳 Karta{bank}: <code>{esc(CARD_NUMBER)}</code>{owner}{phone}\n\n"
         "To'lovni amalga oshirib, <b>chek rasmini (skrinshot)</b> shu yerga yuboring 📸\n"
@@ -246,7 +286,8 @@ async def got_receipt(msg: Message, state: FSMContext, bot: Bot):
     file_id = msg.photo[-1].file_id if is_photo else msg.document.file_id
     db.touch_user(msg.from_user.id, msg.from_user.username)
     order_id = db.create_order(
-        msg.from_user.id, msg.from_user.username, pack, data["ff_id"], file_id
+        msg.from_user.id, msg.from_user.username, pack, data["ff_id"], file_id,
+        data.get("player_name"),
     )
     await state.clear()
     await msg.answer(
@@ -278,7 +319,7 @@ async def _change(cb: CallbackQuery, bot: Bot, new: str, expected: tuple, user_m
     order_id = int(cb.data.split(":")[1])
     if not db.set_status(order_id, new, expected):
         await cb.answer("Bu buyurtma allaqachon o'zgartirilgan", show_alert=True)
-        return
+        return False
     o = db.order(order_id)
     await cb.message.edit_caption(caption=order_text(o), reply_markup=admin_kb(order_id, new))
     try:
@@ -286,12 +327,18 @@ async def _change(cb: CallbackQuery, bot: Bot, new: str, expected: tuple, user_m
     except Exception as e:
         logging.warning("Could not notify user %s: %s", o["user_id"], e)
     await cb.answer("Saqlandi")
+    return True
 
 
 @router.callback_query(F.data.startswith("ok:"))
 async def approve(cb: CallbackQuery, bot: Bot):
-    await _change(cb, bot, "paid", ("pending",),
-                  "✅ Buyurtma #{id}: to'lovingiz tasdiqlandi. Almaz tez orada tushadi!")
+    ok = await _change(cb, bot, "paid", ("pending",),
+                       "✅ Buyurtma #{id}: to'lovingiz tasdiqlandi. Almaz tez orada tushadi!")
+    if ok and yp:
+        order_id = int(cb.data.split(":")[1])
+        pack = db.any_pack(db.order(order_id)["pack_id"])
+        if pack and pack["yupay_sku_id"]:
+            start_delivery(bot, order_id)
 
 
 @router.callback_query(F.data.startswith("no:"))
@@ -401,7 +448,8 @@ async def admin_help(msg: Message):
         "/packs — paketlar va narxlar\n"
         "/setprice ID NARX — narxni o'zgartirish\n"
         "/addpack ALMAZ NARX [Nomi] — paket qo'shish\n"
-        "/delpack ID — paketni o'chirish"
+        "/delpack ID — paketni o'chirish\n\n"
+        "🤖 /yupay — YuPay balansi va avtomatik yetkazish"
     )
 
 
@@ -578,12 +626,283 @@ async def admin_broadcast(msg: Message, state: FSMContext, bot: Bot):
     await msg.answer(f"✅ Yuborildi: {sent} ta\n❌ Yetmadi: {failed} ta (botni bloklaganlar)")
 
 
+# ---------------- YuPay auto-delivery ----------------
+
+_running: set[int] = set()
+
+
+async def notify_admins(bot: Bot, text: str, order_id: int | None = None):
+    kb = None
+    if order_id is not None:
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="🔁 Qayta urinish", callback_data=f"yp:go:{order_id}"),
+            InlineKeyboardButton(text="🎁 Qo'lda yuborildi", callback_data=f"done:{order_id}"),
+        ]])
+    for admin in ADMIN_IDS:
+        try:
+            await bot.send_message(admin, text, reply_markup=kb)
+        except Exception as e:
+            logging.warning("Could not notify admin %s: %s", admin, e)
+
+
+def start_delivery(bot: Bot, order_id: int):
+    if order_id in _running:
+        return
+    _running.add(order_id)
+    task = asyncio.create_task(_deliver(bot, order_id))
+    task.add_done_callback(lambda _: _running.discard(order_id))
+
+
+def _moid(order_id: int, attempt: int) -> str:
+    return f"rk-{order_id}-{attempt}"
+
+
+async def _deliver(bot: Bot, order_id: int):
+    """Place the order on YuPay (unless already placed) and poll until it ends."""
+    try:
+        o = db.order(order_id)
+        pack = db.any_pack(o["pack_id"])
+        if not (pack and pack["yupay_sku_id"] and pack["yupay_field"]):
+            await notify_admins(bot, f"⚠️ #{order_id}: paket YuPay'ga bog'lanmagan. "
+                                     "/yupay_sync qiling yoki qo'lda yuboring.")
+            return
+        attempt = o["yupay_attempt"] or 1
+        if o["yupay_state"] == "failed":
+            attempt += 1  # a failed YuPay order is final; retry under a new id
+        moid = _moid(order_id, attempt)
+        if o["yupay_state"] != "sent":
+            db.set_yupay(order_id, "sending", attempt)
+            try:
+                await yp.place_order(moid, pack["yupay_sku_id"], pack["yupay_price"],
+                                     {pack["yupay_field"]: o["ff_id"]})
+            except YupayError as e:
+                body = e.body if isinstance(e.body, dict) else {}
+                if e.code == "order_id_reused":
+                    # Placed earlier under this id (e.g. a lost response): just follow it.
+                    db.set_yupay(order_id, "sent")
+                elif e.code == "insufficient_deposit":
+                    db.set_yupay(order_id, "nofunds")
+                    await notify_admins(bot, (
+                        f"⚠️ #{order_id}: YuPay balansi yetarli emas.\n"
+                        f"Balans: ${body.get('balance_usd', '?')}, kerak: "
+                        f"${body.get('required_usd', '?')}.\n"
+                        "Balansni to'ldirib, «Qayta urinish»ni bosing."), order_id)
+                elif e.code == "price_changed":
+                    db.set_yupay(order_id, "error")
+                    await notify_admins(bot, (
+                        f"⚠️ #{order_id}: YuPay narxi o'zgardi. /yupay_sync qilib, "
+                        "keyin «Qayta urinish»ni bosing."), order_id)
+                elif e.code == "item_unavailable":
+                    db.set_yupay(order_id, "error")
+                    await notify_admins(bot, (
+                        f"⚠️ #{order_id}: YuPay'da bu paket hozir yo'q "
+                        f"({body.get('reason', '')}). Qo'lda yuboring."), order_id)
+                else:
+                    db.set_yupay(order_id, "error")
+                    await notify_admins(bot, f"⚠️ #{order_id}: YuPay xatosi: {esc(e)}", order_id)
+                if e.code != "order_id_reused":
+                    return
+            except Exception as e:  # network: the order may or may not exist
+                db.set_yupay(order_id, "error")
+                await notify_admins(bot, (
+                    f"⚠️ #{order_id}: YuPay'ga ulanib bo'lmadi ({esc(type(e).__name__)}). "
+                    "«Qayta urinish» xavfsiz: bir buyurtma ikki marta to'lanmaydi."), order_id)
+                return
+            else:
+                db.set_yupay(order_id, "sent")
+
+        delayed_told = False
+        deadline = time.time() + YUPAY_POLL_MINUTES * 60
+        while time.time() < deadline:
+            await asyncio.sleep(YUPAY_POLL_SECONDS)
+            try:
+                st = await yp.get_order(moid)
+            except YupayError as e:
+                if e.code == "order_not_found":
+                    db.set_yupay(order_id, "error")
+                    await notify_admins(bot, f"⚠️ #{order_id}: YuPay buyurtmani topmadi.", order_id)
+                    return
+                logging.warning("YuPay poll #%s: %s", order_id, e)
+                continue
+            except Exception as e:
+                logging.warning("YuPay poll #%s: %s", order_id, e)
+                continue
+            status = st.get("status")
+            reason = st.get("failure_reason")
+            if status == "delivered":
+                db.set_yupay(order_id, "delivered")
+                if db.set_status(order_id, "done", ("paid",)):
+                    try:
+                        await bot.send_message(o["user_id"], (
+                            f"🎁 Buyurtma #{order_id}: almaz akkauntingizga yuborildi! "
+                            "Xaridingiz uchun rahmat 💎"))
+                    except Exception as e:
+                        logging.warning("Could not notify user %s: %s", o["user_id"], e)
+                await notify_admins(bot, (
+                    f"✅ #{order_id}: YuPay yetkazdi ({esc(o['pack_title'])}, "
+                    f"${st.get('price_usd', '?')})."))
+                return
+            if status == "failed":
+                db.set_yupay(order_id, "failed")
+                refunded = st.get("refunded_usd", "0.00")
+                await notify_admins(bot, (
+                    f"❌ #{order_id}: YuPay yetkaza olmadi ({esc(reason)}). "
+                    f"Qaytarilgan: ${refunded}.\n"
+                    "Qayta urining yoki qo'lda yuboring."), order_id)
+                return
+            if reason == "fulfillment_delayed" and not delayed_told:
+                delayed_told = True
+                await notify_admins(bot, f"⏳ #{order_id}: YuPay yetkazishni kechiktiryapti, kutyapman.")
+        await notify_admins(bot, (
+            f"⏳ #{order_id}: {YUPAY_POLL_MINUTES} daqiqada yetkazilmadi. "
+            "«Qayta urinish» holatni qayta tekshiradi (qayta to'lamaydi)."), order_id)
+    except Exception:
+        logging.exception("YuPay delivery #%s crashed", order_id)
+        await notify_admins(bot, f"⚠️ #{order_id}: YuPay jarayonida kutilmagan xato.", order_id)
+
+
+@router.callback_query(F.data.startswith("yp:go:"))
+async def yp_go(cb: CallbackQuery, bot: Bot):
+    if not is_admin(cb.from_user.id):
+        await cb.answer("Ruxsat yo'q", show_alert=True)
+        return
+    if not yp:
+        await cb.answer("YUPAY_KEY sozlanmagan", show_alert=True)
+        return
+    order_id = int(cb.data.split(":")[2])
+    o = db.order(order_id)
+    if not o or o["status"] != "paid":
+        await cb.answer("Buyurtma 'to'lov tasdiqlangan' holatida emas", show_alert=True)
+        return
+    if order_id in _running:
+        await cb.answer("Allaqachon jarayonda", show_alert=True)
+        return
+    start_delivery(bot, order_id)
+    await cb.answer("YuPay'ga yuborildi / tekshirilmoqda")
+
+
+async def _yupay_brand():
+    cat = await yp.catalog()
+    return pick_brand(cat, YUPAY_BRAND), cat
+
+
+@router.message(Command("yupay"))
+async def yupay_info(msg: Message):
+    if not is_admin(msg.from_user.id):
+        return
+    if not yp:
+        await msg.answer("YuPay ulanmagan: .env faylida YUPAY_KEY yo'q.")
+        return
+    try:
+        me = await yp.me()
+    except Exception as e:
+        await msg.answer(f"❌ YuPay'ga ulanib bo'lmadi: {esc(e)}")
+        return
+    linked = sum(1 for p in db.packs() if p["yupay_sku_id"])
+    await msg.answer(
+        f"🤖 <b>YuPay</b>\n"
+        f"Hisob: {esc(me.get('title'))} ({esc(me.get('status'))})\n"
+        f"💵 Balans: <b>${esc(me.get('balance_usd'))}</b>\n"
+        f"🔗 Bog'langan paketlar: {linked} / {len(db.packs())}\n\n"
+        "/yupay_sync — paketlarni YuPay bilan bog'lash va narxlarni yangilash\n"
+        "/yupay_skus — YuPay paketlari ro'yxati\n"
+        "/yupay_link PAKET_ID SKU_KOD — qo'lda bog'lash"
+    )
+
+
+@router.message(Command("yupay_sync"))
+async def yupay_sync(msg: Message):
+    if not is_admin(msg.from_user.id) or not yp:
+        return
+    try:
+        brand, _ = await _yupay_brand()
+    except Exception as e:
+        await msg.answer(f"❌ Katalogni olib bo'lmadi: {esc(e)}")
+        return
+    if not brand:
+        await msg.answer("❌ YuPay katalogida Free Fire topilmadi. .env ga YUPAY_BRAND=slug yozing.")
+        return
+    by_key = {}
+    for prod, sku in fixed_skus(brand):
+        k = match_key(sku["name"])
+        if k and k not in by_key:
+            by_key[k] = (prod, sku)
+    lines, missing = [], []
+    for p in db.packs():
+        k = f"dia{p['diamonds']}" if p["diamonds"] else match_key(p["title"])
+        hit = by_key.get(k)
+        if not hit:
+            missing.append(f"• <code>{p['id']}</code> {esc(p['title'])}")
+            continue
+        prod, sku = hit
+        field = player_field(prod)
+        if not field:
+            missing.append(f"• <code>{p['id']}</code> {esc(p['title'])} (o'yinchi maydoni aniqlanmadi)")
+            continue
+        db.link_pack(p["id"], sku["sku_id"], sku["price_usd"], brand["slug"], field, sku["name"])
+        lines.append(f"✅ {esc(p['title'])} → {esc(sku['name'])} — ${sku['price_usd']}")
+    text = f"🔗 <b>YuPay: {esc(brand['name'])}</b> (<code>{esc(brand['slug'])}</code>)\n\n" + "\n".join(lines)
+    if missing:
+        text += "\n\n⚠️ Bog'lanmadi (qo'lda yuboriladi yoki /yupay_link):\n" + "\n".join(missing)
+    await msg.answer(text)
+
+
+@router.message(Command("yupay_skus"))
+async def yupay_skus(msg: Message):
+    if not is_admin(msg.from_user.id) or not yp:
+        return
+    try:
+        brand, _ = await _yupay_brand()
+    except Exception as e:
+        await msg.answer(f"❌ Katalogni olib bo'lmadi: {esc(e)}")
+        return
+    if not brand:
+        await msg.answer("Free Fire topilmadi.")
+        return
+    rows = [f"<code>{esc(s['sku_code'])}</code> · {esc(s['name'])} — ${s['price_usd']}"
+            for _, s in fixed_skus(brand)]
+    await msg.answer(f"<b>{esc(brand['name'])}</b>\n\n" + "\n".join(rows)
+                     + "\n\nBog'lash: <code>/yupay_link PAKET_ID SKU_KOD</code>")
+
+
+@router.message(Command("yupay_link"))
+async def yupay_link(msg: Message, command: CommandObject):
+    if not is_admin(msg.from_user.id) or not yp:
+        return
+    try:
+        pack_id, code = (command.args or "").split()
+        pack_id = int(pack_id)
+    except ValueError:
+        await msg.answer("Format: <code>/yupay_link PAKET_ID SKU_KOD</code> (kodlar: /yupay_skus)")
+        return
+    brand, _ = await _yupay_brand()
+    hit = next(((p, s) for p, s in fixed_skus(brand or {}) if s["sku_code"] == code), None)
+    if not hit or not db.any_pack(pack_id):
+        await msg.answer("Paket yoki SKU topilmadi.")
+        return
+    prod, sku = hit
+    field = player_field(prod)
+    if not field:
+        await msg.answer("Bu mahsulotda o'yinchi ID maydoni aniqlanmadi.")
+        return
+    db.link_pack(pack_id, sku["sku_id"], sku["price_usd"], brand["slug"], field, sku["name"])
+    await msg.answer(f"✅ Bog'landi: {esc(sku['name'])} — ${sku['price_usd']}")
+
+
+async def _resume_deliveries(bot: Bot):
+    if not yp:
+        return
+    for o in db.yupay_inflight():
+        start_delivery(bot, o["id"])
+
+
 async def main():
     logging.basicConfig(level=logging.INFO)
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
     dp.include_router(router)
     await bot.delete_webhook(drop_pending_updates=False)
+    await _resume_deliveries(bot)
     await dp.start_polling(bot)
 
 
