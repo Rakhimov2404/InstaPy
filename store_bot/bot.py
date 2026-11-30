@@ -302,8 +302,14 @@ def webapp_url(user_id: int, game: str | None = None) -> str:
     if game is not None:
         data["sel"] = games.index(game) if game in games else -1
     if CATALOG["v"]:
-        # The app loads every game from catalog.json; keep the URL light.
+        # The app loads every game from catalog.json; the URL only needs the customer's data,
+        # the open game's name and Free Fire's packs as a fallback.
         data["cv"] = CATALOG["v"]
+        data["g"] = [game] if game else []
+        data["p"] = [[p["id"], p["title"], p["price"], p["diamonds"]] for p in db.packs(None)]
+        data["f"], data["pn"] = [], []
+        if game:
+            data["sel"] = 0
         return _fit(data, URL_BUDGET)
     imgs, heroes = db.game_images(), db.game_images("hero")
     sel = data.get("sel", -1)
@@ -347,6 +353,11 @@ def _fit(data: dict, budget: int) -> str:
         if len(url) <= budget:
             return url
         data[drop] = {} if drop == "si" else []
+        url = _pack_url(data)
+    # Without the catalog: other games' names can go before any pack does (the app asks
+    # the bot for a game's button by name; rows only point at the open game).
+    if len(url) > budget and len(data.get("g") or []) > 1 and all(len(r) <= 4 for r in data["p"]):
+        data["g"], data["gi"] = [], []
         url = _pack_url(data)
     while len(url) > budget and len(data["p"]) > 1:
         data["p"] = sorted(data["p"], key=lambda r: r[2])[:max(1, len(data["p"]) * 4 // 5)]
