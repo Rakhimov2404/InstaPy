@@ -202,6 +202,16 @@
   #xbox label { margin-top: 4px; }
   #xbox input { margin-bottom: 10px; }
 
+  .loader {
+    position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; gap: 14px;
+    align-items: center; justify-content: center; background: var(--bg); color: var(--muted); font-size: 15px;
+  }
+  .loader.hide { display: none; }
+  .spin {
+    width: 44px; height: 44px; border-radius: 50%; border: 4px solid var(--line);
+    border-top-color: var(--gold); animation: sp 0.9s linear infinite;
+  }
+  @keyframes sp { to { transform: rotate(360deg); } }
   /* home */
   body.home header { display: none; }
   .hello { display: flex; align-items: center; gap: 12px; padding: 18px 0 14px; }
@@ -319,6 +329,7 @@
 </style>
 </head>
 <body>
+  <div id="loader" class="loader"><div class="spin"></div><div>O'yinlar yuklanmoqda…</div></div>
   <header>
     <div class="logo">💎</div>
     <div>
@@ -531,7 +542,9 @@
     if (cached && cached.v === live.cv) {
       load = Promise.resolve(cached);
     } else if (window.fetch) {
-      var timer = new Promise(function (res) { setTimeout(function () { res(null); }, 4000); });
+      // Wait for the full list (a slow mobile network may need a while); the old copy
+      // on the phone is only a fallback.
+      var timer = new Promise(function (res) { setTimeout(function () { res(null); }, 20000); });
       var get = fetch("catalog.json?v=" + live.cv).then(function (r) { return r.ok ? r.json() : null; })
         .then(function (cat) {
           if (cat && cat.p) { try { localStorage.setItem("catalog", JSON.stringify(cat)); } catch (e) {} }
@@ -552,6 +565,7 @@
   }
 
   function boot(live) {
+  document.getElementById("loader").classList.add("hide");
   var data = live && live.p && live.p.length ? live : FALLBACK;
   if (!live) document.getElementById("stale").style.display = "block";
   document.getElementById("shop").textContent = (data.s || "Rakhimov Store").toUpperCase();
