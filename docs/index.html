@@ -536,10 +536,13 @@
     try { return JSON.parse(localStorage.getItem("catalog") || "null"); } catch (e) { return null; }
   }
   function withCatalog(live) {
-    if (!live || !live.cv) return live;
+    if (!live) return live;
+    // No version from the bot (it could not publish just now): still use the list that is
+    // on the site, refreshed at most every 10 minutes. The bot always charges its own price.
+    if (!live.cv) live.cv = "t" + Math.floor(Date.now() / 600000);
     var cached = cachedCatalog();
     var load;
-    if (cached && cached.v === live.cv) {
+    if (cached && (cached.v === live.cv || cached._t === live.cv)) {
       load = Promise.resolve(cached);
     } else if (window.fetch) {
       // Wait for the full list (a slow mobile network may need a while); the old copy
@@ -550,7 +553,10 @@
           return r.ok ? r.json() : null;
         })
         .then(function (cat) {
-          if (cat && cat.p) { try { localStorage.setItem("catalog", JSON.stringify(cat)); } catch (e) {} }
+          if (cat && cat.p) {
+            if (String(live.cv).charAt(0) === "t") cat._t = live.cv;
+            try { localStorage.setItem("catalog", JSON.stringify(cat)); } catch (e) {}
+          }
           return cat;
         }).catch(function (e) { window.__catErr = String(e && e.message || e); return null; });
       load = Promise.race([get, timer]).then(function (cat) {
