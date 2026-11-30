@@ -803,9 +803,13 @@
         : (canPayBalance() ? "💰 Balansdan to'lash · " : "Buyurtma berish · ") + som(selected.price);
     } else { show = false; }
     if (inTelegram) {
-      tg.MainButton.setParams({ text: label || "", color: "#f5c542", text_color: "#1a1300" });
-      if (show) { tg.MainButton.show(); ok ? tg.MainButton.enable() : tg.MainButton.disable(); }
-      else tg.MainButton.hide();
+      // Telegram throws on an empty button text, which used to stop game taps on the home page.
+      try {
+        if (show && label) {
+          tg.MainButton.setParams({ text: label, color: "#f5c542", text_color: "#1a1300" });
+          tg.MainButton.show(); ok ? tg.MainButton.enable() : tg.MainButton.disable();
+        } else tg.MainButton.hide();
+      } catch (e) {}
     } else {
       fallback.style.display = show ? "block" : "none";
       fallback.textContent = label || ""; fallback.disabled = !ok;
