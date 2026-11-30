@@ -200,7 +200,19 @@ def _find_image(obj, depth: int = 0, key: str = "") -> str:
     return ""
 
 
+def brand_hero(brand: dict) -> str:
+    v = brand.get("hero_image_url") or brand.get("banner_url") or ""
+    return v[:300] if isinstance(v, str) and v.startswith("https://") else ""
+
+
+def sku_image(sku: dict) -> str:
+    v = sku.get("image_url") or sku.get("image") or ""
+    return v[:300] if isinstance(v, str) and v.startswith("https://") else ""
+
+
 def brand_image(brand: dict) -> str:
     """The brand's picture URL if the catalog has one, else ''."""
-    top = {k: v for k, v in brand.items() if k != "products"}
+    if isinstance(brand.get("logo_url"), str) and brand["logo_url"].startswith("https://"):
+        return brand["logo_url"][:300]
+    top = {k: v for k, v in brand.items() if k not in ("products", "hero_image_url")}
     return _find_image(top) or _find_image(brand.get("products") or [])

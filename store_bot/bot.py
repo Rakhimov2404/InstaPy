@@ -17,7 +17,9 @@ import zlib
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
+from aiogram.client.session.middlewares.base import BaseRequestMiddleware
 from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -33,8 +35,8 @@ from aiogram.types import (
 from dotenv import load_dotenv
 
 from db import DB, STATUS_LABELS, TOPUP_LABELS
-from yupay import (Yupay, YupayError, brand_image, fixed_skus, game_fields, match_key,
-                   other_game_skus, pick_brand, player_field)
+from yupay import (Yupay, YupayError, brand_hero, brand_image, fixed_skus, game_fields,
+                   match_key, other_game_skus, pick_brand, player_field, sku_image)
 
 load_dotenv()
 
@@ -127,7 +129,8 @@ BTN_WEBAPP = "🛍 Do'konni ochish"
 
 # Telegram rejects a keyboard whose button URL is too long ("reply markup is too long"),
 # so one button carries one game's packs at most, and we stay well under this size.
-URL_BUDGET = int(os.environ.get("WEBAPP_URL_BUDGET", "1800"))
+# Starts generous; lowered for good the first time Telegram says a keyboard is too long.
+URL_BUDGET = int(os.environ.get("WEBAPP_URL_BUDGET", "4000"))
 
 
 def _pack_url(data: dict) -> str:
@@ -172,20 +175,81 @@ def webapp_url(user_id: int, game: str | None = None) -> str:
                   for t in db.user_topups(user_id, 5)]}
     if game is not None:
         data["sel"] = games.index(game) if game in games else -1
-    imgs = db.game_images()
+    imgs, heroes = db.game_images(), db.game_images("hero")
+    sel = data.get("sel", -1)
     if imgs:  # [Free Fire, game 0, game 1, ...]; "" = no picture
         data["gi"] = [imgs.get("", "")] + [imgs.get(g, "") for g in games]
+    # The wide picture is only shown on the open game's page.
+    hero = heroes.get("" if game is None else game, "")
+    if hero:
+        data["gh"] = [""] * (len(games) + 1)
+        data["gh"][sel + 1] = hero
+    # Pack pictures: {pack id: url without the shared prefix} + the prefix once.
+    pics = {p["id"]: p["sku_img"] for p in db.packs(game) if p["sku_img"]}
+    if pics:
+        pre = os.path.commonprefix(list(pics.values()))
+        pre = pre[:pre.rfind("/") + 1]
+        data["sp"], data["si"] = pre, {str(k): v[len(pre):] for k, v in pics.items()}
+    return _fit(data, URL_BUDGET)
+
+
+def _fit(data: dict, budget: int) -> str:
+    """Encode data, dropping the least important parts until the URL fits the budget."""
     url = _pack_url(data)
-    # Too big: drop the history first, then the pictures, then the dearest packs.
-    for drop in ("t", "o", "gi"):
-        if len(url) <= URL_BUDGET:
-            break
+    if len(url) <= budget:
+        return url
+    sel = data.get("sel", -1)
+    for drop in ("t", "o"):
         data[drop] = []
         url = _pack_url(data)
-    while len(url) > URL_BUDGET and len(data["p"]) > 1:
+        if len(url) <= budget:
+            return url
+    # Other games' logos, from the end of the list (Free Fire and the open game stay).
+    gi = data.get("gi") or []
+    keep = {0, sel + 1}
+    idx = [i for i in range(len(gi) - 1, 0, -1) if gi[i] and i not in keep]
+    while idx and len(url) > budget:
+        for i in idx[:max(1, len(idx) // 5)]:
+            gi[i] = ""
+        idx = idx[max(1, len(idx) // 5):]
+        url = _pack_url(data)
+    for drop in ("si", "gh", "gi"):
+        if len(url) <= budget:
+            return url
+        data[drop] = {} if drop == "si" else []
+        url = _pack_url(data)
+    while len(url) > budget and len(data["p"]) > 1:
         data["p"] = sorted(data["p"], key=lambda r: r[2])[:max(1, len(data["p"]) * 4 // 5)]
         url = _pack_url(data)
     return url
+
+
+def _unpack_url(url: str) -> dict | None:
+    q = url.split("?", 1)[1] if "?" in url else ""
+    for part in q.split("&"):
+        k, _, v = part.partition("=")
+        if k in ("d", "z"):
+            raw = base64.urlsafe_b64decode(v + "=" * (-len(v) % 4))
+            return json.loads(zlib.decompress(raw, -15) if k == "z" else raw)
+    return None
+
+
+def shrink_markup(markup, ratio: float = 0.7) -> bool:
+    """Re-encode every store button smaller. Remembers the lower size for next time."""
+    global URL_BUDGET
+    changed = False
+    for row in getattr(markup, "keyboard", None) or []:
+        for i, b in enumerate(row):
+            if b.web_app and b.web_app.url.startswith(WEBAPP_URL):
+                data = _unpack_url(b.web_app.url)
+                if data is None:
+                    continue
+                limit = int(len(b.web_app.url) * ratio)
+                URL_BUDGET = min(URL_BUDGET, limit)
+                # Buttons are frozen: put a new one in the (mutable) row.
+                row[i] = b.model_copy(update={"web_app": WebAppInfo(url=_fit(data, limit))})
+                changed = True
+    return changed
 
 
 def main_kb(user_id: int, game: str | None = None) -> ReplyKeyboardMarkup:
@@ -197,9 +261,9 @@ def main_kb(user_id: int, game: str | None = None) -> ReplyKeyboardMarkup:
         if game is None:
             rows = [[KeyboardButton(text=BTN_WEBAPP, web_app=WebAppInfo(url=webapp_url(user_id)))]]
         else:
+            # One button: the game's store. Free Fire / other games are picked inside it.
             rows = [[KeyboardButton(text=f"🛍 {game}"[:40],
-                                    web_app=WebAppInfo(url=webapp_url(user_id, game)))],
-                    [KeyboardButton(text=BTN_WEBAPP, web_app=WebAppInfo(url=webapp_url(user_id)))]]
+                                    web_app=WebAppInfo(url=webapp_url(user_id, game)))]]
     if is_admin(user_id):
         rows = rows + [[KeyboardButton(text=BTN_ADMIN)]]
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
@@ -1427,8 +1491,14 @@ async def yupay_import(msg: Message, command: CommandObject):
         await msg.answer(f"❌ Katalogni olib bo'lmadi: {esc(e)}")
         return
     counts, seen = {}, set()
-    if ff and brand_image(ff):
-        db.set_game_image(None, brand_image(ff))
+    if ff:
+        if brand_image(ff):
+            db.set_game_image(None, brand_image(ff))
+        if brand_hero(ff):
+            db.set_game_hero(None, brand_hero(ff))
+        for _, s in fixed_skus(ff):  # pictures for the Free Fire packs linked by /yupay_sync
+            if sku_image(s):
+                db.set_sku_image(s["sku_id"], sku_image(s))
     for brand, prod, sku in other_game_skus(cat, ff["slug"] if ff else ""):
         fields = game_fields(prod)
         game = brand["name"]
@@ -1441,6 +1511,10 @@ async def yupay_import(msg: Message, command: CommandObject):
         seen.add(sku["sku_id"])
         if brand_image(brand):
             db.set_game_image(game, brand_image(brand))
+        if brand_hero(brand):
+            db.set_game_hero(game, brand_hero(brand))
+        if sku_image(sku):
+            db.set_sku_image(sku["sku_id"], sku_image(sku))
         c = counts.setdefault(game, {"new": 0, "repriced": 0, "kept": 0})
         c[res] += 1
     hidden = db.hide_missing_imports(seen)
@@ -1551,9 +1625,26 @@ async def _resume_deliveries(bot: Bot):
         start_delivery(bot, o["id"])
 
 
+class ShrinkTooLongMarkup(BaseRequestMiddleware):
+    """Telegram caps keyboard size; when it says "reply markup is too long",
+    shrink the store button's URL and send again (a few times at most)."""
+
+    async def __call__(self, make_request, bot, method):
+        for _ in range(4):
+            try:
+                return await make_request(bot, method)
+            except TelegramBadRequest as e:
+                markup = getattr(method, "reply_markup", None)
+                if "too long" not in str(e).lower() or not markup or not shrink_markup(markup):
+                    raise
+                logging.warning("Store button too long; budget now %s", URL_BUDGET)
+        return await make_request(bot, method)
+
+
 async def main():
     logging.basicConfig(level=logging.INFO)
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    bot.session.middleware(ShrinkTooLongMarkup())
     dp = Dispatcher()
     dp.include_router(router)
     await bot.delete_webhook(drop_pending_updates=False)

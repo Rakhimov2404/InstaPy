@@ -245,7 +245,7 @@
   }
   .banner .big { position: absolute; right: -6px; bottom: -18px; font-size: 92px; opacity: .22; transform: rotate(-12deg); }
   .pic { background-size: cover !important; background-position: center !important; }
-  .ico.pic { width: 40px; height: 40px; border-radius: 10px; }
+  .card .ico.pic { width: 56px; height: 56px; background-size: contain !important; background-repeat: no-repeat; }
   .hero {
     position: relative; height: 150px; margin: 12px 0 4px; border-radius: 22px; overflow: hidden;
     display: flex; align-items: flex-end; padding: 16px; border: 1px solid var(--line);
@@ -547,7 +547,9 @@
     if (/weekly|monthly|a'zolik|haftalik|oylik/.test(t)) return "sub";
     return "other";
   }
-  var GAMES = data.g || [], GIMG = data.gi || [];
+  var GAMES = data.g || [], GIMG = data.gi || [], GHERO = data.gh || [];
+  var SKU_PRE = data.sp || "", SKU_IMG = data.si || {};
+  function packImg(p) { return SKU_IMG[p.id] ? SKU_PRE + SKU_IMG[p.id] : ""; }
   // Pictures shipped with the page, matched by game name (used when the catalog has none).
   var LOCAL_IMG = [["free fire", "freefire"], ["pubg", "pubg"], ["delta force", "deltaforce"],
     ["genshin", "genshin"], ["arena breakout: infinite", "arenabreakoutinf"], ["arena breakout", "arenabreakout"],
@@ -640,7 +642,7 @@
     var hico = document.getElementById("hico");
     hico.className = "hico"; hico.style.backgroundImage = "";
     hico.textContent = g === -1 ? "💎" : gameIcon(GAMES[g]);
-    putImg(hico, gameImg(g));
+    putImg(hico, [GHERO[g + 1]].concat(gameImg(g)));
     document.getElementById("hname2").textContent = g === -1 ? "Free Fire" : GAMES[g];
     document.getElementById("hsub").textContent =
       (g === -1 ? "🌍 Free Fire (CIS)" : gameIcon(GAMES[g]) + " " + GAMES[g]) + " · ⚡ Avtomatik";
@@ -663,7 +665,7 @@
       var b = el("button", "card" + (p.long ? " long" : "") + (selected === p ? " selected" : ""));
       if (p.tag) b.appendChild(el("span", "tag " + p.tag[0], p.tag[1]));
       var ico = el("div", "ico", p.ico);
-      if (p.game !== -1) putImg(ico, gameImg(p.game));
+      putImg(ico, [packImg(p)].concat(p.game !== -1 ? gameImg(p.game) : []));
       b.appendChild(ico);
       b.appendChild(el("div", "amount", p.amount));
       b.appendChild(el("div", "name", p.sub));

@@ -105,6 +105,8 @@ class DB:
                 ("orders", "extra", "TEXT"),      # JSON fulfillment data for multi-field games
                 ("packs", "img", "TEXT"),         # game picture URL from the YuPay catalog
                 ("packs", "product", "TEXT"),     # YuPay product name, e.g. "UC" or "Packs"
+                ("packs", "hero", "TEXT"),        # wide game picture for the game page
+                ("packs", "sku_img", "TEXT"),     # picture of this pack
                 ("orders", "yupay_state", "TEXT"),
                 ("orders", "yupay_attempt", "INTEGER NOT NULL DEFAULT 0"),
                 ("orders", "player_name", "TEXT"),
@@ -153,12 +155,24 @@ class DB:
             return c.execute("SELECT * FROM packs WHERE active = 1 AND game = ? "
                              "ORDER BY price, id", (game,)).fetchall()
 
-    def game_images(self) -> dict:
-        """{game name: picture URL} for imported games, plus "" for Free Fire."""
+    def game_images(self, col: str = "img") -> dict:
+        """{game name: picture URL} ("" = Free Fire). col: img (logo) or hero."""
+        assert col in ("img", "hero")
         with closing(self._conn()) as c:
             return {r[0] or "": r[1] for r in c.execute(
-                "SELECT game, MAX(img) FROM packs WHERE active = 1 AND img IS NOT NULL "
-                "AND img != '' GROUP BY game")}
+                f"SELECT game, MAX({col}) FROM packs WHERE active = 1 AND {col} IS NOT NULL "
+                f"AND {col} != '' GROUP BY game")}
+
+    def set_game_hero(self, game, url: str) -> None:
+        with closing(self._conn()) as c, c:
+            if game is None:
+                c.execute("UPDATE packs SET hero = ? WHERE game IS NULL", (url,))
+            else:
+                c.execute("UPDATE packs SET hero = ? WHERE game = ?", (url, game))
+
+    def set_sku_image(self, sku_id, url: str) -> None:
+        with closing(self._conn()) as c, c:
+            c.execute("UPDATE packs SET sku_img = ? WHERE yupay_sku_id = ?", (url, sku_id))
 
     def set_game_image(self, game, url: str) -> None:
         """Picture for one game (None = Free Fire packs)."""
