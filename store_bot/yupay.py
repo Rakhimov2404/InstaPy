@@ -168,17 +168,39 @@ def other_game_skus(catalog: dict, skip_slug: str):
                 yield b, p, s
 
 
-_IMG_KEYS = ("image_url", "icon_url", "logo_url", "image", "icon", "logo", "cover_url", "cover",
-             "picture", "thumbnail", "thumbnail_url", "avatar")
+_IMG_WORDS = ("image", "img", "icon", "logo", "cover", "banner", "picture", "thumb", "avatar",
+              "photo", "poster", "art")
+_IMG_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".avif")
+
+
+def _find_image(obj, depth: int = 0, key: str = "") -> str:
+    """First https picture URL anywhere in obj (field names differ between catalogs)."""
+    if depth > 4:
+        return ""
+    if isinstance(obj, str):
+        low = obj.lower().split("?")[0]
+        if obj.startswith("https://") and (low.endswith(_IMG_EXT)
+                                           or any(w in key.lower() for w in _IMG_WORDS)):
+            return obj[:300]
+        return ""
+    if isinstance(obj, dict):
+        # picture-looking keys first, then everything else except the SKU list
+        items = sorted(obj.items(), key=lambda kv: not any(w in str(kv[0]).lower() for w in _IMG_WORDS))
+        for k, v in items:
+            if k in ("skus", "required_fields"):
+                continue
+            hit = _find_image(v, depth + 1, str(k))
+            if hit:
+                return hit
+    if isinstance(obj, list):
+        for v in obj[:5]:
+            hit = _find_image(v, depth + 1, key)
+            if hit:
+                return hit
+    return ""
 
 
 def brand_image(brand: dict) -> str:
-    """The brand's picture URL if the catalog has one (field name varies), else ''."""
-    for obj in [brand] + list(brand.get("products") or [])[:1]:
-        for k in _IMG_KEYS:
-            v = obj.get(k)
-            if isinstance(v, dict):  # e.g. {"url": ...} or sized variants
-                v = v.get("url") or next((x for x in v.values() if isinstance(x, str)), "")
-            if isinstance(v, str) and v.startswith("https://"):
-                return v[:300]
-    return ""
+    """The brand's picture URL if the catalog has one, else ''."""
+    top = {k: v for k, v in brand.items() if k != "products"}
+    return _find_image(top) or _find_image(brand.get("products") or [])

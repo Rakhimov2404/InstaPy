@@ -104,6 +104,7 @@ class DB:
                 ("packs", "fields", "TEXT"),      # JSON [[key, label], ...] the order needs
                 ("orders", "extra", "TEXT"),      # JSON fulfillment data for multi-field games
                 ("packs", "img", "TEXT"),         # game picture URL from the YuPay catalog
+                ("packs", "product", "TEXT"),     # YuPay product name, e.g. "UC" or "Packs"
                 ("orders", "yupay_state", "TEXT"),
                 ("orders", "yupay_attempt", "INTEGER NOT NULL DEFAULT 0"),
                 ("orders", "player_name", "TEXT"),
@@ -174,7 +175,7 @@ class DB:
                 "GROUP BY game ORDER BY MIN(id)")]
 
     def import_sku(self, sku_id, title, price, cost, brand, game, fields_json, field,
-                   sku_name, reprice: bool) -> str:
+                   sku_name, reprice: bool, product: str = "") -> str:
         """Insert or refresh a pack imported from YuPay. Returns 'new', 'repriced' or 'kept'.
 
         An existing pack keeps the admin's price unless reprice is set.
@@ -185,15 +186,15 @@ class DB:
             if row is None:
                 c.execute(
                     "INSERT INTO packs (title, diamonds, price, active, yupay_sku_id, yupay_price, "
-                    "yupay_brand, yupay_field, yupay_name, game, fields) "
-                    "VALUES (?, 0, ?, 1, ?, ?, ?, ?, ?, ?, ?)",
-                    (title, price, sku_id, cost, brand, field, sku_name, game, fields_json))
+                    "yupay_brand, yupay_field, yupay_name, game, fields, product) "
+                    "VALUES (?, 0, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (title, price, sku_id, cost, brand, field, sku_name, game, fields_json, product))
                 return "new"
             c.execute(
                 "UPDATE packs SET yupay_price = ?, yupay_brand = ?, yupay_field = ?, "
-                "yupay_name = ?, game = ?, fields = ?, active = 1"
+                "yupay_name = ?, game = ?, fields = ?, product = ?, title = ?, active = 1"
                 + (", price = ?" if reprice else "") + " WHERE id = ?",
-                (cost, brand, field, sku_name, game, fields_json,
+                (cost, brand, field, sku_name, game, fields_json, product, title,
                  *((price,) if reprice else ()), row[0]))
             return "repriced" if reprice else "kept"
 

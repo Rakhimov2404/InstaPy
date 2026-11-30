@@ -246,6 +246,53 @@
   .banner .big { position: absolute; right: -6px; bottom: -18px; font-size: 92px; opacity: .22; transform: rotate(-12deg); }
   .pic { background-size: cover !important; background-position: center !important; }
   .ico.pic { width: 40px; height: 40px; border-radius: 10px; }
+  .hero {
+    position: relative; height: 150px; margin: 12px 0 4px; border-radius: 22px; overflow: hidden;
+    display: flex; align-items: flex-end; padding: 16px; border: 1px solid var(--line);
+    background: linear-gradient(145deg, #1d3a8a, #0b1533);
+  }
+  .hero::after {
+    content: ""; position: absolute; inset: 0;
+    background: linear-gradient(180deg, rgba(7, 13, 31, 0) 30%, rgba(7, 13, 31, .9));
+  }
+  .hero .hico {
+    position: absolute; inset: 0; display: grid; place-items: center; font-size: 72px; opacity: .55;
+  }
+  .hero .hico.pic { opacity: 1; }
+  .hero .hname { position: relative; z-index: 1; font-size: 26px; font-weight: 900; letter-spacing: .2px; }
+  .saved { display: flex; gap: 8px; flex-wrap: wrap; margin: 2px 0 10px; }
+  .saved:empty { display: none; }
+  .saved button {
+    border: 1px solid var(--line); background: var(--bg2); color: var(--text); border-radius: 999px;
+    padding: 8px 12px; font-size: 13px; font-weight: 600;
+  }
+  .saved button::before { content: "🕘 "; }
+  .sheet-bg {
+    display: none; position: fixed; inset: 0; z-index: 30; background: rgba(0, 0, 0, .55);
+    align-items: flex-end;
+  }
+  .sheet-bg.open { display: flex; }
+  .sheet {
+    width: 100%; background: #101b3a; border-radius: 26px 26px 0 0; border-top: 1px solid var(--line);
+    padding: 10px 18px calc(18px + env(safe-area-inset-bottom)); text-align: center;
+  }
+  .grab { width: 44px; height: 5px; border-radius: 3px; background: #2c3d6e; margin: 0 auto 16px; }
+  .sicon {
+    width: 64px; height: 64px; margin: 0 auto 10px; border-radius: 18px; display: grid; place-items: center;
+    font-size: 30px; background: rgba(255, 107, 107, .15);
+  }
+  .stitle { font-size: 20px; font-weight: 800; }
+  .ssub { color: var(--muted); font-size: 14px; margin: 6px 0 14px; }
+  .srows { background: var(--card); border: 1px solid var(--line); border-radius: 16px; text-align: left; }
+  .srows div { display: flex; justify-content: space-between; padding: 13px 14px; font-size: 15px; }
+  .srows div + div { border-top: 1px solid var(--line); }
+  .srows .red { color: var(--danger); font-weight: 700; }
+  .sbtn {
+    width: 100%; margin-top: 10px; padding: 15px; border-radius: 14px; font-size: 16px; font-weight: 800;
+    border: 1px solid var(--line); background: var(--card); color: var(--text);
+  }
+  .sbtn.gold { border: 0; color: #1a1300; background: linear-gradient(180deg, var(--gold2), var(--gold)); }
+  .sbtn.ghost { background: none; color: var(--muted); }
   .gsearch {
     width: 100%; margin: 0 0 14px; padding: 13px 14px; border-radius: 14px; font-size: 15px;
     border: 1px solid var(--line); background: var(--card); color: var(--text); outline: none;
@@ -309,6 +356,7 @@
   <!-- SHOP -->
   <section class="view" id="v-shop">
     <div class="games" id="games" style="display:none"></div>
+    <div class="hero" id="hero"><div class="hico" id="hico"></div><div class="hname" id="hname2"></div></div>
     <div class="tabs" id="tabs"></div>
     <div class="grid" id="grid"></div>
     <div class="panel">
@@ -318,6 +366,7 @@
         <div class="hint" id="hint">Profilingizdagi raqamli ID (6–13 ta raqam)</div>
       </div>
       <div id="xbox"></div>
+      <div class="saved" id="saved"></div>
       <div class="summary" id="summary">Paketni tanlang</div>
     </div>
     <div class="notice" id="stale" style="display:none">ℹ️ Narxlar taxminiy. Aniq narx buyurtmada ko'rsatiladi.</div>
@@ -380,6 +429,23 @@
     </div>
   </section>
 
+
+  <div class="sheet-bg" id="sheetbg">
+    <div class="sheet">
+      <div class="grab"></div>
+      <div class="sicon">👛</div>
+      <div class="stitle">Balans yetarli emas</div>
+      <div class="ssub">Balansni to'ldiring yoki kartaga to'lab chek yuboring.</div>
+      <div class="srows">
+        <div><span>Mahsulot narxi</span><b id="sprice"></b></div>
+        <div><span>Balans</span><b id="sbal"></b></div>
+        <div class="red"><span>Yetishmaydi</span><b id="sneed"></b></div>
+      </div>
+      <button class="sbtn gold" id="stop">＋ Balansni to'ldirish</button>
+      <button class="sbtn" id="scard">💳 Kartaga to'lash (chek bilan)</button>
+      <button class="sbtn ghost" id="sclose">Yopish</button>
+    </div>
+  </div>
 
   <button class="fallback-btn" id="fallback">Buyurtma berish</button>
 
@@ -503,7 +569,8 @@
     var name = clean.replace(/^\p{Extended_Pictographic}️?\s*/u, "");
     var g = r.length > 4 ? r[4] : -1;
     if (g >= 0) {  // a game imported from YuPay: one tab, its own form fields
-      return { id: r[0], title: title, price: r[2], game: g, cat: "all", tag: null,
+      return { id: r[0], title: title, price: r[2], game: g,
+               cat: r.length > 6 ? "p" + r[6] : "all", tag: null,
                ico: gameIcon(GAMES[g]), amount: title, sub: GAMES[g], long: true,
                fields: (data.f || [])[r[5]] || [["id", "ID"]] };
     }
@@ -541,13 +608,25 @@
     // This page carries one game's prices; for another one the bot sends its own button.
     if (!first && !hasPacks(g)) { send({ action: "game", name: g === -1 ? "" : GAMES[g] }); return; }
     game = g; selected = null;
-    present = g === -1
-      ? CATS.filter(function (c) { return packs.some(function (p) { return p.game === -1 && p.cat === c[0]; }); })
-      : [];
-    cat = g === -1 ? (present.length ? present[0][0] : null) : "all";
+    var gp = packs.filter(function (p) { return p.game === g; });
+    if (g === -1) {
+      present = CATS.filter(function (c) { return gp.some(function (p) { return p.cat === c[0]; }); });
+    } else {  // one tab per YuPay product ("UC", "Packs", ...), only when there are several
+      var seen = [];
+      gp.forEach(function (p) { if (seen.indexOf(p.cat) < 0) seen.push(p.cat); });
+      present = seen.length > 1 ? seen.map(function (c) {
+        return [c, c === "all" ? "🎁 Boshqa" : (data.pn || [])[+c.slice(1)] || "🎁"];
+      }) : [];
+    }
+    cat = present.length ? present[0][0] : (gp[0] ? gp[0].cat : null);
+    var hico = document.getElementById("hico");
+    hico.className = "hico"; hico.style.backgroundImage = "";
+    hico.textContent = g === -1 ? "💎" : gameIcon(GAMES[g]);
+    putImg(hico, gameImg(g));
+    document.getElementById("hname2").textContent = g === -1 ? "Free Fire" : GAMES[g];
     document.getElementById("hsub").textContent =
       (g === -1 ? "🌍 Free Fire (CIS)" : gameIcon(GAMES[g]) + " " + GAMES[g]) + " · ⚡ Avtomatik";
-    renderGames(); renderTabs(); renderGrid(); renderFields(); update();
+    renderGames(); renderTabs(); renderGrid(); renderFields(); renderSaved(); update();
     if (tg && tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
   }
 
@@ -651,19 +730,69 @@
       tg.showAlert("Buyurtma yuborilmadi. Do'konni chatdagi pastki \"🛍 Do'konni ochish\" tugmasi orqali oching.");
     }
   }
-  function submit() {
-    if (current === "balance") {
-      var a = topAmount(); if (a >= MIN) send({ action: "topup", amount: a });
-      return;
-    }
-    if (!(selected && validId())) return;
+  /* saved IDs: the last few a customer used for each game, on this phone only */
+  function idKey() { return "ids:" + (game === -1 ? "ff" : GAMES[game]); }
+  function loadIds() { try { return JSON.parse(localStorage.getItem(idKey()) || "[]"); } catch (e) { return []; } }
+  function saveId(v) {
+    try {
+      var list = loadIds().filter(function (x) { return JSON.stringify(x) !== JSON.stringify(v); });
+      list.unshift(v); localStorage.setItem(idKey(), JSON.stringify(list.slice(0, 3)));
+    } catch (e) {}
+  }
+  function currentId() { return game === -1 ? input.value : JSON.parse(JSON.stringify(xvals)); }
+  function renderSaved() {
+    var box = document.getElementById("saved"); box.innerHTML = "";
+    loadIds().forEach(function (v) {
+      var label = typeof v === "string" ? v : Object.keys(v).map(function (k) { return v[k]; }).join(" · ");
+      if (!label) return;
+      var b = el("button", null, label);
+      b.onclick = function () {
+        if (typeof v === "string") input.value = v;
+        else { xvals = JSON.parse(JSON.stringify(v)); renderFields(); }
+        update();
+      };
+      box.appendChild(b);
+    });
+  }
+
+  /* "balance is not enough" sheet */
+  var sheet = document.getElementById("sheetbg");
+  function closeSheet() { sheet.classList.remove("open"); update(); }
+  function openSheet() {
+    var need = selected.price - (BAL || 0);
+    document.getElementById("sprice").textContent = som(selected.price);
+    document.getElementById("sbal").textContent = som(BAL || 0);
+    document.getElementById("sneed").textContent = som(need);
+    document.getElementById("stop").onclick = function () {
+      closeSheet(); chosen = Math.max(MIN, Math.ceil(need / 1000) * 1000); amtInput.value = "";
+      renderAmts(); show("balance");
+      amtInput.value = String(chosen); amtInput.dispatchEvent(new Event("input"));
+    };
+    document.getElementById("scard").onclick = function () { closeSheet(); placeOrder(); };
+    sheet.classList.add("open");
+    if (inTelegram) tg.MainButton.hide(); else fallback.style.display = "none";
+  }
+  document.getElementById("sclose").onclick = closeSheet;
+  sheet.onclick = function (e) { if (e.target === sheet) closeSheet(); };
+
+  function placeOrder() {
     var o = { pack_id: selected.id, title: selected.title, ff_id: input.value };
     if (game !== -1) {
       o.f = {}; selected.fields.forEach(function (f) { o.f[f[0]] = xvals[f[0]] || ""; });
       o.ff_id = o.f[selected.fields[0][0]];
     }
     if (canPayBalance()) o.pay = "balance";
+    saveId(currentId());
     send(o);
+  }
+  function submit() {
+    if (current === "balance") {
+      var a = topAmount(); if (a >= MIN) send({ action: "topup", amount: a });
+      return;
+    }
+    if (!(selected && validId())) return;
+    if (BAL !== null && !canPayBalance()) { openSheet(); return; }
+    placeOrder();
   }
   input.addEventListener("input", update);
   fallback.onclick = submit;

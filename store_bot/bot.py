@@ -149,7 +149,7 @@ def webapp_url(user_id: int, game: str | None = None) -> str:
     Picking another game in the app asks the bot for that game's button.
     """
     games = db.games()
-    fsets, rows = [], []
+    fsets, prods, rows = [], [], []
     for p in db.packs(game):
         row = [p["id"], p["title"], p["price"], p["diamonds"]]
         if p["game"]:
@@ -157,9 +157,13 @@ def webapp_url(user_id: int, game: str | None = None) -> str:
             if fs not in fsets:
                 fsets.append(fs)
             row += [games.index(p["game"]) if p["game"] in games else 0, fsets.index(fs)]
+            if p["product"]:
+                if p["product"] not in prods:
+                    prods.append(p["product"])
+                row.append(prods.index(p["product"]))
         rows.append(row)
     data = {"s": SHOP_NAME, "c": SUPPORT, "ig": INSTAGRAM, "p": rows, "n": NAMES.get(user_id, ""),
-            "g": games, "f": [json.loads(f) for f in fsets],
+            "g": games, "f": [json.loads(f) for f in fsets], "pn": prods,
             "o": [[o["id"], o["pack_title"][:40], o["price"], o["status"], o["created_at"],
                    o["paid_with"]] for o in db.user_orders(user_id, 5)],
             "b": db.balance(user_id), "m": MIN_TOPUP,
@@ -1428,14 +1432,12 @@ async def yupay_import(msg: Message, command: CommandObject):
     for brand, prod, sku in other_game_skus(cat, ff["slug"] if ff else ""):
         fields = game_fields(prod)
         game = brand["name"]
-        title = f"{sku['name']}"
-        if prod.get("name") and len(brand.get("products", [])) > 1 \
-                and prod["name"].lower() not in sku["name"].lower():
-            title = f"{prod['name']} · {sku['name']}"
-        res = db.import_sku(sku["sku_id"], title[:80], auto_price(sku["price_usd"], markup),
+        # The Mini App groups a game's packs into tabs by product ("UC", "Packs", ...).
+        product = (prod.get("name") or "")[:24] if len(brand.get("products", [])) > 1 else ""
+        res = db.import_sku(sku["sku_id"], sku["name"][:80], auto_price(sku["price_usd"], markup),
                             sku["price_usd"], brand["slug"], game,
                             json.dumps(fields, ensure_ascii=False), fields[0][0],
-                            sku["name"], reprice)
+                            sku["name"], reprice, product)
         seen.add(sku["sku_id"])
         if brand_image(brand):
             db.set_game_image(game, brand_image(brand))
@@ -1458,6 +1460,26 @@ async def yupay_import(msg: Message, command: CommandObject):
                 f"<code>/yupay_import {markup:g} qayta</code>).")
         + "\n\nNarxlar: 🛠 Admin panel → 💰 Narxlarni boshqarish. "
           "Mijozlar do'konni qayta ochganda yangi o'yinlarni ko'radi.")
+
+
+@router.message(Command("yupay_keys"))
+async def yupay_keys(msg: Message):
+    """Show how the YuPay catalog describes one brand (to find where pictures are)."""
+    if not is_admin(msg.from_user.id) or not yp:
+        return
+    try:
+        cat = await yp.catalog()
+    except Exception as e:
+        await msg.answer(f"❌ {esc(e)}")
+        return
+    b = next(iter(cat.get("brands") or []), {})
+    prod = next(iter(b.get("products") or []), {})
+    sku = next(iter(prod.get("skus") or []), {})
+    short = lambda d: {k: (v if not isinstance(v, (list, dict)) else type(v).__name__)
+                       for k, v in d.items()}
+    text = json.dumps({"brand": short(b), "product": short(prod), "sku": short(sku)},
+                      ensure_ascii=False, indent=1)
+    await msg.answer(f"<pre>{esc(text[:3800])}</pre>")
 
 
 @router.message(Command("rasm"))
