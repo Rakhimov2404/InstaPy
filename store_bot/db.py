@@ -117,6 +117,8 @@ class DB:
                 cols = [r[1] for r in c.execute(f"PRAGMA table_info({table})")]
                 if col not in cols:
                     c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+            c.execute("CREATE INDEX IF NOT EXISTS packs_game ON packs(active, game)")
+            c.execute("CREATE INDEX IF NOT EXISTS packs_sku ON packs(yupay_sku_id)")
             if c.execute("SELECT COUNT(*) FROM packs").fetchone()[0] == 0:
                 c.executemany(
                     "INSERT INTO packs (title, diamonds, price) VALUES (?, ?, ?)",

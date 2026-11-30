@@ -176,12 +176,25 @@ def _github_target() -> tuple[str, str]:
     return repo, GITHUB_BRANCH
 
 
+def _catalog_with_digest():
+    cat = build_catalog()
+    return cat, hashlib.sha256(json.dumps(cat, sort_keys=True).encode()).hexdigest()
+
+
+_catalog_dirty = asyncio.Event()
+
+
+def catalog_changed():
+    """Prices or packs changed: publish soon (the loop also checks every few minutes)."""
+    _catalog_dirty.set()
+
+
 async def publish_catalog(force: bool = False) -> str:
     """Upload docs/catalog.json if the catalog changed. Returns a status line."""
     if not GITHUB_TOKEN:
         return "GITHUB_TOKEN yo'q"
-    cat = build_catalog()
-    digest = hashlib.sha256(json.dumps(cat, sort_keys=True).encode()).hexdigest()
+    # Thousands of packs: build in a thread so the bot keeps answering meanwhile.
+    cat, digest = await asyncio.to_thread(_catalog_with_digest)
     if digest == CATALOG["hash"] and not force:
         return "o'zgarmagan"
     repo, branch = _github_target()
@@ -227,14 +240,19 @@ async def publish_catalog(force: bool = False) -> str:
 
 
 async def catalog_loop():
-    """Publish at start and whenever prices, packs or pictures change (checked each minute)."""
+    """Publish at start, right after a change, and otherwise check every 10 minutes."""
     while True:
+        _catalog_dirty.clear()
         try:
             await publish_catalog()
         except Exception as e:
             CATALOG["error"] = str(e)[:200]
             logging.warning("Catalog publish failed: %s", e)
-        await asyncio.sleep(60)
+        try:
+            await asyncio.wait_for(_catalog_dirty.wait(), 600)
+            await asyncio.sleep(3)  # let a burst of edits finish first
+        except asyncio.TimeoutError:
+            pass
 
 
 # Starts generous; lowered for good the first time Telegram says a keyboard is too long.
@@ -883,6 +901,7 @@ async def admin_setprice(msg: Message, command: CommandObject):
         await msg.answer("Format: <code>/setprice ID NARX</code>, masalan <code>/setprice 1 13000</code>")
         return
     ok = db.set_price(pack_id, price)
+    catalog_changed()
     await msg.answer(f"✅ Narx yangilandi: {som(price)}" if ok else "Bunday paket yo'q")
 
 
@@ -898,6 +917,7 @@ async def admin_addpack(msg: Message, command: CommandObject):
         return
     title = parts[2] if len(parts) > 2 else f"{diamonds} 💎"
     pack_id = db.add_pack(title, diamonds, price)
+    catalog_changed()
     await msg.answer(f"✅ Qo'shildi: <code>{pack_id}</code> · {esc(title)} — {som(price)}")
 
 
@@ -911,6 +931,7 @@ async def admin_delpack(msg: Message, command: CommandObject):
         await msg.answer("Format: <code>/delpack ID</code>")
         return
     await msg.answer("🗑 O'chirildi" if db.delete_pack(pack_id) else "Bunday paket yo'q")
+    catalog_changed()
 
 
 @router.message(Command("admin"))
@@ -1049,6 +1070,7 @@ async def panel_cb(cb: CallbackQuery, state: FSMContext):
         )
     elif action == "dy":
         db.delete_pack(int(parts[2]))
+        catalog_changed()
         await cb.message.edit_text("🗑 O'chirildi. Qaysi paketni o'zgartirasiz?", reply_markup=prices_kb())
     elif action == "add":
         await state.set_state(Admin.new_title)
@@ -1078,6 +1100,7 @@ async def admin_price(msg: Message, state: FSMContext):
     data = await state.get_data()
     await state.clear()
     ok = db.set_price(data["pack_id"], price)
+    catalog_changed()
     await msg.answer(f"✅ Narx yangilandi: {som(price)}" if ok else "Paket topilmadi",
                      reply_markup=main_kb(msg.from_user.id))
     await msg.answer("💰 Qaysi paketni o'zgartirasiz?", reply_markup=prices_kb())
@@ -1109,6 +1132,7 @@ async def admin_new_price(msg: Message, state: FSMContext):
     title = data["title"]
     digits = "".join(ch for ch in title.split()[0] if ch.isdigit()) if title.split() else ""
     db.add_pack(title, int(digits) if digits else 0, price)
+    catalog_changed()
     await msg.answer(f"✅ Qo'shildi: {esc(title)} — {som(price)}", reply_markup=main_kb(msg.from_user.id))
 
 
@@ -1635,6 +1659,7 @@ async def yupay_import(msg: Message, command: CommandObject):
                 if brand_hero(brand):
                     db.set_game_hero(brand["name"], brand_hero(brand))
     hidden = db.hide_missing_imports(seen)
+    catalog_changed()
     if not counts:
         await msg.answer("YuPay katalogida boshqa o'yin topilmadi.")
         return
