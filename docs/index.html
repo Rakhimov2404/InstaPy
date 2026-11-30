@@ -548,11 +548,29 @@
     return "other";
   }
   var GAMES = data.g || [], GIMG = data.gi || [];
-  function gameImg(g) { return GIMG[g + 1] || ""; }  // g = -1 is Free Fire
+  // Pictures shipped with the page, matched by game name (used when the catalog has none).
+  var LOCAL_IMG = [["free fire", "freefire"], ["pubg", "pubg"], ["delta force", "deltaforce"],
+    ["genshin", "genshin"], ["arena breakout: infinite", "arenabreakoutinf"], ["arena breakout", "arenabreakout"],
+    ["steam", "steam"], ["magic chess", "magicchess"], ["mobile legends", "mlbb"], ["roblox", "roblox"],
+    ["standoff", "standoff2"], ["star rail", "honkaisr"], ["discord", "discord"], ["whiteout", "whiteout"],
+    ["blood strike", "bloodstrike"], ["honor of kings", "honorofkings"], ["oxide", "oxide"],
+    ["telegram premium", "tgpremium"], ["telegram star", "tgstars"], ["bigo", "bigo"], ["likee", "likee"],
+    ["minecraft", "minecraft"], ["stumble", "stumbleguys"], ["marvel rivals", "marvelrivals"],
+    ["afk journey", "afkjourney"]];
+  function localImg(name) {
+    var n = (name || "").toLowerCase();
+    for (var i = 0; i < LOCAL_IMG.length; i++) if (n.indexOf(LOCAL_IMG[i][0]) >= 0) return "img/" + LOCAL_IMG[i][1] + ".jpg";
+    return "";
+  }
+  function gameImg(g) { return [GIMG[g + 1], localImg(g === -1 ? "Free Fire" : GAMES[g])]; }  // g = -1 is Free Fire
   // Show a picture in a box, keeping the emoji if it fails to load.
   function putImg(box, url) {
     if (!url) return;
+    var urls = [].concat(url).filter(Boolean);
+    if (!urls.length) return;
+    url = urls[0];
     var im = new Image();
+    im.onerror = function () { if (urls.length > 1) putImg(box, urls.slice(1)); };
     im.onload = function () {
       box.textContent = ""; box.style.backgroundImage = "url(\"" + url.replace(/"/g, "") + "\")";
       box.classList.add("pic");
