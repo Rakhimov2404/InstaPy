@@ -7,6 +7,7 @@ the order delivered -> customer is notified at every step.
 
 import asyncio
 import base64
+import hashlib
 import html
 import json
 import logging
@@ -33,6 +34,7 @@ from aiogram.types import (
     WebAppInfo,
 )
 from dotenv import load_dotenv
+import aiohttp
 
 from db import DB, STATUS_LABELS, TOPUP_LABELS
 from yupay import (Yupay, YupayError, brand_hero, brand_image, fixed_skus, game_fields,
@@ -129,6 +131,110 @@ BTN_WEBAPP = "🛍 Do'konni ochish"
 
 # Telegram rejects a keyboard whose button URL is too long ("reply markup is too long"),
 # so one button carries one game's packs at most, and we stay well under this size.
+# ---- full catalog for the Mini App (docs/catalog.json on GitHub Pages) ----
+# With a GitHub token the bot publishes every game, price and picture as one file next to
+# the Mini App, so the app shows all games itself; the button URL then only carries the
+# customer's balance and orders. Without a token the app falls back to the URL data.
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
+GITHUB_REPO = os.environ.get("GITHUB_REPO", "").strip()
+GITHUB_BRANCH = os.environ.get("GITHUB_BRANCH", "").strip()
+GITHUB_API = os.environ.get("GITHUB_API", "https://api.github.com")
+CATALOG = {"v": 0, "hash": "", "error": ""}  # what is live on the site
+
+
+def build_catalog() -> dict:
+    games = db.games()
+    fsets, prods, rows, pics = [], [], [], {}
+    for p in db.packs():
+        row = [p["id"], p["title"], p["price"], p["diamonds"]]
+        if p["game"]:
+            fs = p["fields"] or "[]"
+            if fs not in fsets:
+                fsets.append(fs)
+            row += [games.index(p["game"]) if p["game"] in games else 0, fsets.index(fs)]
+            if p["product"]:
+                if p["product"] not in prods:
+                    prods.append(p["product"])
+                row.append(prods.index(p["product"]))
+        rows.append(row)
+        if p["sku_img"]:
+            pics[str(p["id"])] = p["sku_img"]
+    imgs, heroes = db.game_images(), db.game_images("hero")
+    return {"g": games, "p": rows, "f": [json.loads(f) for f in fsets], "pn": prods,
+            "gi": [imgs.get("", "")] + [imgs.get(g, "") for g in games],
+            "gh": [heroes.get("", "")] + [heroes.get(g, "") for g in games],
+            "sp": "", "si": pics}
+
+
+def _github_target() -> tuple[str, str]:
+    repo = GITHUB_REPO
+    if not repo and ".github.io/" in WEBAPP_URL:  # https://owner.github.io/repo/
+        owner = WEBAPP_URL.split("//", 1)[1].split(".github.io", 1)[0]
+        repo = owner + "/" + WEBAPP_URL.split(".github.io/", 1)[1].strip("/").split("/")[0]
+    return repo, GITHUB_BRANCH
+
+
+async def publish_catalog(force: bool = False) -> str:
+    """Upload docs/catalog.json if the catalog changed. Returns a status line."""
+    if not GITHUB_TOKEN:
+        return "GITHUB_TOKEN yo'q"
+    cat = build_catalog()
+    digest = hashlib.sha256(json.dumps(cat, sort_keys=True).encode()).hexdigest()
+    if digest == CATALOG["hash"] and not force:
+        return "o'zgarmagan"
+    repo, branch = _github_target()
+    if not repo:
+        return "GITHUB_REPO yo'q"
+    headers = {"Authorization": f"Bearer {GITHUB_TOKEN}", "Accept": "application/vnd.github+json",
+               "User-Agent": "store-bot"}
+    api = f"{GITHUB_API}/repos/{repo}"
+    async with aiohttp.ClientSession(headers=headers, timeout=aiohttp.ClientTimeout(total=40)) as s:
+        if not branch:  # the branch GitHub Pages serves
+            async with s.get(api + "/pages") as r:
+                if r.status == 200:
+                    branch = (await r.json()).get("source", {}).get("branch", "")
+        if not branch:
+            return "GITHUB_BRANCH aniqlanmadi"
+        path = f"{api}/contents/docs/catalog.json"
+        sha = None
+        async with s.get(path, params={"ref": branch}) as r:
+            if r.status == 200:
+                remote = await r.json()
+                sha = remote.get("sha")
+                try:  # already on the site (e.g. after a restart): don't commit again
+                    old = json.loads(base64.b64decode(remote.get("content") or ""))
+                    v = old.pop("v", 0)
+                    if hashlib.sha256(json.dumps(old, sort_keys=True).encode()).hexdigest() == digest:
+                        CATALOG.update(v=v, hash=digest, error="")
+                        return "o'zgarmagan"
+                except Exception:
+                    pass
+        version = int(time.time())
+        cat["v"] = version
+        body = {"message": "Update store catalog", "branch": branch,
+                "content": base64.b64encode(
+                    json.dumps(cat, ensure_ascii=False, separators=(",", ":")).encode()).decode()}
+        if sha:
+            body["sha"] = sha
+        async with s.put(path, json=body) as r:
+            if r.status not in (200, 201):
+                CATALOG["error"] = f"HTTP {r.status}: {(await r.text())[:200]}"
+                return CATALOG["error"]
+    CATALOG.update(v=version, hash=digest, error="")
+    return "yangilandi"
+
+
+async def catalog_loop():
+    """Publish at start and whenever prices, packs or pictures change (checked each minute)."""
+    while True:
+        try:
+            await publish_catalog()
+        except Exception as e:
+            CATALOG["error"] = str(e)[:200]
+            logging.warning("Catalog publish failed: %s", e)
+        await asyncio.sleep(60)
+
+
 # Starts generous; lowered for good the first time Telegram says a keyboard is too long.
 URL_BUDGET = int(os.environ.get("WEBAPP_URL_BUDGET", "4000"))
 
@@ -175,6 +281,10 @@ def webapp_url(user_id: int, game: str | None = None) -> str:
                   for t in db.user_topups(user_id, 5)]}
     if game is not None:
         data["sel"] = games.index(game) if game in games else -1
+    if CATALOG["v"]:
+        # The app loads every game from catalog.json; keep the URL light.
+        data["cv"] = CATALOG["v"]
+        return _fit(data, URL_BUDGET)
     imgs, heroes = db.game_images(), db.game_images("hero")
     sel = data.get("sel", -1)
     if imgs:  # [Free Fire, game 0, game 1, ...]; "" = no picture
@@ -1536,6 +1646,17 @@ async def yupay_import(msg: Message, command: CommandObject):
           "Mijozlar do'konni qayta ochganda yangi o'yinlarni ko'radi.")
 
 
+@router.message(Command("katalog"))
+async def catalog_cmd(msg: Message):
+    if not is_admin(msg.from_user.id):
+        return
+    status = await publish_catalog(force=True)
+    live = time.strftime("%H:%M", time.localtime(CATALOG["v"])) if CATALOG["v"] else "—"
+    await msg.answer(f"🗂 Katalog: <b>{esc(status)}</b>\nSaytdagi versiya: {live}\n"
+                     "Mijozlar do'konni qayta ochganda barcha o'yinlar bitta ilovada ko'rinadi."
+                     + (f"\n⚠️ {esc(CATALOG['error'])}" if CATALOG["error"] else ""))
+
+
 @router.message(Command("yupay_keys"))
 async def yupay_keys(msg: Message):
     """Show how the YuPay catalog describes one brand (to find where pictures are)."""
@@ -1649,6 +1770,7 @@ async def main():
     dp.include_router(router)
     await bot.delete_webhook(drop_pending_updates=False)
     await _resume_deliveries(bot)
+    asyncio.create_task(catalog_loop())
     await dp.start_polling(bot)
 
 

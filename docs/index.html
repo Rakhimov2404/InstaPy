@@ -514,8 +514,26 @@
     } catch (e) { return Promise.resolve(null); }
   }
   var params = new URLSearchParams(location.search);
-  if (params.get("z")) inflate(params.get("z")).then(boot);
-  else boot(params.get("d") && decode(params.get("d")));
+  var got = params.get("z") ? inflate(params.get("z"))
+                            : Promise.resolve(params.get("d") && decode(params.get("d")));
+  got.then(withCatalog).then(boot);
+
+  // The bot publishes every game, price and picture to catalog.json next to this page;
+  // the URL then only carries the customer's own data. Falls back to the URL's packs.
+  function withCatalog(live) {
+    if (!live || !live.cv || !window.fetch) return live;
+    var timer = new Promise(function (res) { setTimeout(function () { res(null); }, 5000); });
+    var load = fetch("catalog.json?v=" + live.cv).then(function (r) { return r.ok ? r.json() : null; })
+      .catch(function () { return null; });
+    return Promise.race([load, timer]).then(function (cat) {
+      if (!cat || !cat.p || !cat.p.length) return live;
+      var selName = typeof live.sel === "number" && live.g ? live.g[live.sel] : null;
+      ["g", "p", "f", "pn", "gi", "gh", "sp", "si"].forEach(function (k) { live[k] = cat[k]; });
+      var i = selName ? cat.g.indexOf(selName) : -1;
+      if (i >= 0) live.sel = i; else delete live.sel;
+      return live;
+    });
+  }
 
   function boot(live) {
   var data = live && live.p && live.p.length ? live : FALLBACK;
