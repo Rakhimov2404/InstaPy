@@ -545,17 +545,23 @@
       // Wait for the full list (a slow mobile network may need a while); the old copy
       // on the phone is only a fallback.
       var timer = new Promise(function (res) { setTimeout(function () { res(null); }, 20000); });
-      var get = fetch("catalog.json?v=" + live.cv).then(function (r) { return r.ok ? r.json() : null; })
+      var get = fetch("catalog.json?v=" + live.cv).then(function (r) {
+          if (!r.ok) window.__catErr = "HTTP " + r.status;
+          return r.ok ? r.json() : null;
+        })
         .then(function (cat) {
           if (cat && cat.p) { try { localStorage.setItem("catalog", JSON.stringify(cat)); } catch (e) {} }
           return cat;
-        }).catch(function () { return null; });
-      load = Promise.race([get, timer]).then(function (cat) { return cat || cached; });
+        }).catch(function (e) { window.__catErr = String(e && e.message || e); return null; });
+      load = Promise.race([get, timer]).then(function (cat) {
+        if (!cat && !window.__catErr) window.__catErr = "timeout";
+        return cat || cached;
+      });
     } else {
       load = Promise.resolve(cached);
     }
     return load.then(function (cat) {
-      if (!cat || !cat.p || !cat.p.length) return live;
+      if (!cat || !cat.p || !cat.p.length) { live.catErr = window.__catErr || "bo'sh"; return live; }
       var selName = typeof live.sel === "number" && live.g ? live.g[live.sel] : null;
       ["g", "p", "f", "pn", "gi", "gh", "sp", "si"].forEach(function (k) { live[k] = cat[k]; });
       var i = selName ? cat.g.indexOf(selName) : -1;
@@ -568,6 +574,12 @@
   document.getElementById("loader").classList.add("hide");
   var data = live && live.p && live.p.length ? live : FALLBACK;
   if (!live) document.getElementById("stale").style.display = "block";
+  if (live && live.catErr) {  // say why only Free Fire is shown
+    var st = document.getElementById("stale");
+    st.textContent = "⚠️ O'yinlar ro'yxati yuklanmadi (" + live.catErr + "). Do'konni yopib, qayta oching.";
+    st.style.display = "block";
+    document.getElementById("v-home").insertBefore(st.cloneNode(true), document.getElementById("v-home").firstChild);
+  }
   document.getElementById("shop").textContent = (data.s || "Rakhimov Store").toUpperCase();
 
   function som(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " ") + " so'm"; }
