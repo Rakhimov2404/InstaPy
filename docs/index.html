@@ -520,12 +520,28 @@
 
   // The bot publishes every game, price and picture to catalog.json next to this page;
   // the URL then only carries the customer's own data. Falls back to the URL's packs.
+  // Kept on the phone: opening the store again needs no download while prices are the same.
+  function cachedCatalog() {
+    try { return JSON.parse(localStorage.getItem("catalog") || "null"); } catch (e) { return null; }
+  }
   function withCatalog(live) {
-    if (!live || !live.cv || !window.fetch) return live;
-    var timer = new Promise(function (res) { setTimeout(function () { res(null); }, 5000); });
-    var load = fetch("catalog.json?v=" + live.cv).then(function (r) { return r.ok ? r.json() : null; })
-      .catch(function () { return null; });
-    return Promise.race([load, timer]).then(function (cat) {
+    if (!live || !live.cv) return live;
+    var cached = cachedCatalog();
+    var load;
+    if (cached && cached.v === live.cv) {
+      load = Promise.resolve(cached);
+    } else if (window.fetch) {
+      var timer = new Promise(function (res) { setTimeout(function () { res(null); }, 4000); });
+      var get = fetch("catalog.json?v=" + live.cv).then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (cat) {
+          if (cat && cat.p) { try { localStorage.setItem("catalog", JSON.stringify(cat)); } catch (e) {} }
+          return cat;
+        }).catch(function () { return null; });
+      load = Promise.race([get, timer]).then(function (cat) { return cat || cached; });
+    } else {
+      load = Promise.resolve(cached);
+    }
+    return load.then(function (cat) {
       if (!cat || !cat.p || !cat.p.length) return live;
       var selName = typeof live.sel === "number" && live.g ? live.g[live.sel] : null;
       ["g", "p", "f", "pn", "gi", "gh", "sp", "si"].forEach(function (k) { live[k] = cat[k]; });
@@ -584,13 +600,23 @@
   }
   function gameImg(g) { return [GIMG[g + 1], localImg(g === -1 ? "Free Fire" : GAMES[g])]; }  // g = -1 is Free Fire
   // Show a picture in a box, keeping the emoji if it fails to load.
+  // Pictures load only when their box scrolls near the screen.
+  var io = window.IntersectionObserver ? new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      if (e.isIntersecting) { io.unobserve(e.target); var u = e.target._img; e.target._img = null; loadImg(e.target, u); }
+    });
+  }, { rootMargin: "300px" }) : null;
   function putImg(box, url) {
+    if (!url || ![].concat(url).filter(Boolean).length) return;
+    if (io) { box._img = url; io.observe(box); } else loadImg(box, url);
+  }
+  function loadImg(box, url) {
     if (!url) return;
     var urls = [].concat(url).filter(Boolean);
     if (!urls.length) return;
     url = urls[0];
     var im = new Image();
-    im.onerror = function () { if (urls.length > 1) putImg(box, urls.slice(1)); };
+    im.onerror = function () { if (urls.length > 1) loadImg(box, urls.slice(1)); };
     im.onload = function () {
       box.textContent = ""; box.style.backgroundImage = "url(\"" + url.replace(/"/g, "") + "\")";
       box.classList.add("pic");

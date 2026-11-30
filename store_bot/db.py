@@ -1,6 +1,7 @@
 """SQLite storage for packs (price list) and orders."""
 
 import sqlite3
+from contextlib import contextmanager
 import time
 from contextlib import closing
 
@@ -45,6 +46,7 @@ class DB:
     def __init__(self, path: str):
         self.path = path
         with closing(self._conn()) as c, c:
+            c.execute("PRAGMA journal_mode = WAL")
             c.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS packs (
@@ -122,9 +124,28 @@ class DB:
                 )
 
     def _conn(self) -> sqlite3.Connection:
+        if getattr(self, "_shared", None) is not None:
+            return self._shared
         conn = sqlite3.connect(self.path)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA synchronous = NORMAL")  # with WAL: safe and much faster on phones
         return conn
+
+    @contextmanager
+    def batch(self):
+        """Run many writes in ONE transaction (one disk sync instead of thousands)."""
+        conn = sqlite3.connect(self.path)
+        conn.row_factory = sqlite3.Row
+        self._shared = _Shared(conn)
+        try:
+            yield
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            self._shared = None
+            conn.close()
 
     # ---- users (for broadcasts) ----
     def touch_user(self, user_id: int, username) -> None:
@@ -464,3 +485,22 @@ class DB:
                 "FROM orders WHERE status = 'done' AND updated_at >= ?",
                 (since,),
             ).fetchone()
+
+
+class _Shared:
+    """A connection used by DB.batch(): `closing()` and `with` must not end it early."""
+
+    def __init__(self, conn):
+        self._c = conn
+
+    def __getattr__(self, name):
+        return getattr(self._c, name)
+
+    def close(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False

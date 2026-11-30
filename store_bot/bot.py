@@ -160,10 +160,12 @@ def build_catalog() -> dict:
         if p["sku_img"]:
             pics[str(p["id"])] = p["sku_img"]
     imgs, heroes = db.game_images(), db.game_images("hero")
+    pre = os.path.commonprefix(list(pics.values())) if pics else ""
+    pre = pre[:pre.rfind("/") + 1]
     return {"g": games, "p": rows, "f": [json.loads(f) for f in fsets], "pn": prods,
             "gi": [imgs.get("", "")] + [imgs.get(g, "") for g in games],
             "gh": [heroes.get("", "")] + [heroes.get(g, "") for g in games],
-            "sp": "", "si": pics}
+            "sp": pre, "si": {k: v[len(pre):] for k, v in pics.items()}}
 
 
 def _github_target() -> tuple[str, str]:
@@ -1609,24 +1611,29 @@ async def yupay_import(msg: Message, command: CommandObject):
         for _, s in fixed_skus(ff):  # pictures for the Free Fire packs linked by /yupay_sync
             if sku_image(s):
                 db.set_sku_image(s["sku_id"], sku_image(s))
-    for brand, prod, sku in other_game_skus(cat, ff["slug"] if ff else ""):
-        fields = game_fields(prod)
-        game = brand["name"]
-        # The Mini App groups a game's packs into tabs by product ("UC", "Packs", ...).
-        product = (prod.get("name") or "")[:24] if len(brand.get("products", [])) > 1 else ""
-        res = db.import_sku(sku["sku_id"], sku["name"][:80], auto_price(sku["price_usd"], markup),
-                            sku["price_usd"], brand["slug"], game,
-                            json.dumps(fields, ensure_ascii=False), fields[0][0],
-                            sku["name"], reprice, product)
-        seen.add(sku["sku_id"])
-        if brand_image(brand):
-            db.set_game_image(game, brand_image(brand))
-        if brand_hero(brand):
-            db.set_game_hero(game, brand_hero(brand))
-        if sku_image(sku):
-            db.set_sku_image(sku["sku_id"], sku_image(sku))
-        c = counts.setdefault(game, {"new": 0, "repriced": 0, "kept": 0})
-        c[res] += 1
+    pictured = set()
+    with db.batch():  # one transaction: thousands of packs in seconds, not minutes
+        for brand, prod, sku in other_game_skus(cat, ff["slug"] if ff else ""):
+            fields = game_fields(prod)
+            game = brand["name"]
+            # The Mini App groups a game's packs into tabs by product ("UC", "Packs", ...).
+            product = (prod.get("name") or "")[:24] if len(brand.get("products", [])) > 1 else ""
+            res = db.import_sku(sku["sku_id"], sku["name"][:80], auto_price(sku["price_usd"], markup),
+                                sku["price_usd"], brand["slug"], game,
+                                json.dumps(fields, ensure_ascii=False), fields[0][0],
+                                sku["name"], reprice, product)
+            seen.add(sku["sku_id"])
+            if sku_image(sku):
+                db.set_sku_image(sku["sku_id"], sku_image(sku))
+            c = counts.setdefault(game, {"new": 0, "repriced": 0, "kept": 0})
+            c[res] += 1
+        for brand in cat.get("brands", []):  # game pictures: once per game
+            if brand["name"] in counts and brand["name"] not in pictured:
+                pictured.add(brand["name"])
+                if brand_image(brand):
+                    db.set_game_image(brand["name"], brand_image(brand))
+                if brand_hero(brand):
+                    db.set_game_hero(brand["name"], brand_hero(brand))
     hidden = db.hide_missing_imports(seen)
     if not counts:
         await msg.answer("YuPay katalogida boshqa o'yin topilmadi.")
