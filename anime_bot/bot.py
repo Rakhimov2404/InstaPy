@@ -85,6 +85,14 @@ class Add(StatesGroup):
     watch = State()
 
 
+CLIP_MAX_SECONDS = 300  # own reviews / recommendations, not episodes
+
+
+class Clip(StatesGroup):
+    code = State()
+    video = State()
+
+
 class Quick(StatesGroup):
     code = State()
     title = State()
@@ -211,6 +219,10 @@ async def send_card(msg: Message, code: str, uid: int | None = None):
         await msg.answer_photo(a["photo"], caption=card_text(a, promo), reply_markup=card_kb(a))
     else:
         await msg.answer(card_text(a, promo), reply_markup=card_kb(a))
+    clip = db.clip(code)
+    if clip:
+        await msg.answer_video(clip["file_id"], caption=("🎙 <b>AniSensei sharhi</b>"
+                               + (f"\n\n{esc(clip['caption'])}" if clip["caption"] else "")))
     if a["trailer"]:
         # The link preview plays the official trailer inside Telegram.
         await msg.answer(f"▶️ <b>Treyler</b> — shu yerda ko'ring 👇\n{a['trailer']}",
@@ -375,6 +387,7 @@ async def search(msg: Message, command: CommandObject, bot: Bot):
 PANEL = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="⚡ Tez qo'shish (avtomatik)", callback_data="ad:quick")],
     [InlineKeyboardButton(text="➕ Anime qo'shish (qo'lda)", callback_data="ad:add")],
+    [InlineKeyboardButton(text="🎙 Mening videom (sharh)", callback_data="ad:clip")],
     [InlineKeyboardButton(text="📋 Kodlar ro'yxati", callback_data="ad:list")],
     [InlineKeyboardButton(text="📢 Kanallar", callback_data="ad:ch")],
     [InlineKeyboardButton(text="📊 Statistika", callback_data="ad:stats")],
@@ -387,7 +400,8 @@ HELP = ("🛠 <b>Admin</b>\n\n"
         "/addchannel @kanal [havola] — majburiy kanal qo'shish\n"
         "/delchannel @kanal — kanalni olib tashlash\n"
         "/stats — statistika\n"
-        "/vip USER_ID KUN — VIP berish\n\n"
+        "/vip USER_ID KUN — VIP berish\n"
+        "🎙 Mening videom — animega o'z sharh videongiz (5 daqiqagacha)\n\n"
         "⚠️ Kanal tekshirilishi uchun botni o'sha kanalga <b>admin</b> qiling.")
 
 
@@ -415,6 +429,12 @@ async def panel_cb(cb: CallbackQuery, state: FSMContext):
     await cb.answer()
     if act == "add":
         await start_add(cb.message, state)
+    elif act == "clip":
+        await state.set_state(Clip.code)
+        await cb.message.answer(
+            "🎙 <b>O'z videongiz</b> — sharh yoki tavsiya, 5 daqiqagacha.\n"
+            "Anime kartochkasi bilan birga ko'rsatiladi.\n\n🔢 Qaysi anime kodiga?",
+            reply_markup=CANCEL_KB)
     elif act == "quick":
         await state.set_state(Quick.code)
         await cb.message.answer("⚡ <b>Tez qo'shish</b>\n\n🔢 Kod yozing (masalan <code>1</code>):",
@@ -433,6 +453,45 @@ async def panel_cb(cb: CallbackQuery, state: FSMContext):
         await state.set_state(Broadcast.text)
         await cb.message.answer(f"✉️ Xabarni yuboring. U {db.counts()['users']} ta foydalanuvchiga boradi.",
                                 reply_markup=CANCEL_KB)
+
+
+@router.message(Clip.code)
+async def clip_code(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id) or msg.text == BTN_CANCEL:
+        return await cancel(msg, state)
+    code = (msg.text or "").strip()
+    if not db.get(code):
+        await msg.answer("Bunday kodli anime yo'q. Avval animeni qo'shing yoki boshqa kod yozing:")
+        return
+    await state.update_data(code=code)
+    await state.set_state(Clip.video)
+    await msg.answer("📹 Videoni yuboring (5 daqiqagacha). Izoh (caption) yozsangiz, u ham chiqadi.\n"
+                     "O'chirish: <code>-</code>")
+
+
+@router.message(Clip.video)
+async def clip_video(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id) or msg.text == BTN_CANCEL:
+        return await cancel(msg, state)
+    data = await state.get_data()
+    if (msg.text or "").strip() == "-":
+        await state.clear()
+        await msg.answer("🗑 Video olib tashlandi" if db.del_clip(data["code"]) else "Video yo'q edi",
+                         reply_markup=main_kb(msg.from_user.id))
+        return
+    v = msg.video
+    if not v:
+        await msg.answer("Video yuboring (fayl emas, video sifatida) yoki <code>-</code>.")
+        return
+    if (v.duration or 0) > CLIP_MAX_SECONDS:
+        await msg.answer("⏱ Video 5 daqiqadan uzun. Bu joy qisqa sharh va tavsiyalar uchun — "
+                         "qisqartirib qayta yuboring.")
+        return
+    await state.clear()
+    db.set_clip(data["code"], v.file_id, (msg.caption or "")[:900] or None)
+    await msg.answer("✅ Video qo'shildi! Foydalanuvchilar shunday ko'radi:",
+                     reply_markup=main_kb(msg.from_user.id))
+    await send_card(msg, data["code"], msg.from_user.id)
 
 
 @router.message(Quick.code)

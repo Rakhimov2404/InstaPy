@@ -19,6 +19,9 @@ class DB:
                     views INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS channels (
                     chat TEXT PRIMARY KEY, title TEXT, link TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS clips (
+                    code TEXT PRIMARY KEY, file_id TEXT NOT NULL, caption TEXT,
+                    created_at INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS vip (
                     id INTEGER PRIMARY KEY, until INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS users (
@@ -103,6 +106,20 @@ class DB:
         with closing(self._c()) as c:
             return c.execute("SELECT code, title FROM anime WHERE genre LIKE ? ORDER BY title "
                              "LIMIT 30", (f"%{genre}%",)).fetchall()
+
+    # the admin's own short videos (reviews, recommendations) shown with a card
+    def clip(self, code):
+        with closing(self._c()) as c:
+            return c.execute("SELECT * FROM clips WHERE code = ?", (code,)).fetchone()
+
+    def set_clip(self, code, file_id, caption):
+        with closing(self._c()) as c, c:
+            c.execute("INSERT OR REPLACE INTO clips VALUES (?, ?, ?, ?)",
+                      (code, file_id, caption, int(time.time())))
+
+    def del_clip(self, code) -> bool:
+        with closing(self._c()) as c, c:
+            return c.execute("DELETE FROM clips WHERE code = ?", (code,)).rowcount > 0
 
     # vip: no required channels, no promo line
     def vip_until(self, uid) -> int:
