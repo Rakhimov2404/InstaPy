@@ -24,7 +24,7 @@ while true; do
     ok=1
   else
     # the app may name it tezdonat_sms, tezdonat_sms.txt or tezdonat_sms.txt.txt
-    [ -n "${SMS_TEXT_FILE:-}" ] || TXT="$(ls -t /sdcard/Download/tezdonat_sms* 2>/dev/null | head -1)"
+    [ -n "${SMS_TEXT_FILE:-}" ] || TXT="$(ls -t /sdcard/Download/tezdonat_sms* /sdcard/Download/*/tezdonat_sms* 2>/dev/null | head -1)"
   fi
   if [ -z "$ok" ] && [ -n "$TXT" ] && [ -r "$TXT" ]; then
     # line number keeps the order; the bot only needs number + body
