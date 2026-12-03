@@ -177,12 +177,21 @@ def card_text(a, promo=True) -> str:
 
 
 def card_kb(a):
+    from urllib.parse import quote
+    q = quote(a["title"] or "")
     rows = []
     if a["trailer"]:
         rows.append([InlineKeyboardButton(text="▶️ Rasmiy treyler", url=a["trailer"])])
     if a["watch"]:
         rows.append([InlineKeyboardButton(text="📺 Qayerda ko'rish (rasmiy)", url=a["watch"])])
-    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+    # Licensed places to watch, searched by title: official YouTube anime channels
+    # (free, legal) and Crunchyroll.
+    rows.append([
+        InlineKeyboardButton(text="🆓 Muse Asia", url=f"https://www.youtube.com/@MuseAsia/search?query={q}"),
+        InlineKeyboardButton(text="🆓 Ani-One", url=f"https://www.youtube.com/@AniOneAsia/search?query={q}"),
+    ])
+    rows.append([InlineKeyboardButton(text="🍥 Crunchyroll", url=f"https://www.crunchyroll.com/search?q={q}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 async def send_card(msg: Message, code: str, uid: int | None = None):
