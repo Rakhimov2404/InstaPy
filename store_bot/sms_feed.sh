@@ -13,7 +13,7 @@
 DIR="$(cd "$(dirname "$0")" && pwd)"
 SENDER="${SMS_SENDER:-13131}"
 OUT="$DIR/sms.json"
-TXT="${SMS_TEXT_FILE:-/sdcard/Download/tezdonat_sms.txt}"
+TXT="${SMS_TEXT_FILE:-}"
 
 termux-wake-lock 2>/dev/null   # keep running while the screen is off
 while true; do
@@ -22,10 +22,15 @@ while true; do
       | jq -c --arg s "$SENDER" '[.[] | select(.number == $s)]' > "$OUT.tmp" 2>/dev/null \
       && [ -s "$OUT.tmp" ] && [ "$(cat "$OUT.tmp")" != "[]" ]; then
     ok=1
-  elif [ -r "$TXT" ]; then
+  else
+    # the app may name it tezdonat_sms, tezdonat_sms.txt or tezdonat_sms.txt.txt
+    [ -n "${SMS_TEXT_FILE:-}" ] || TXT="$(ls -t /sdcard/Download/tezdonat_sms* 2>/dev/null | head -1)"
+  fi
+  if [ -z "$ok" ] && [ -n "$TXT" ] && [ -r "$TXT" ]; then
     # line number keeps the order; the bot only needs number + body
-    tail -n 50 "$TXT" | tr -d '\r' | jq -R -s -c --arg s "$SENDER" '
-      split("\n") | to_entries
+    # a new SMS also starts wherever "SENDER|" appears, in case no newline was written
+    tail -c 20000 "$TXT" | tr -d '\r' | jq -R -s -c --arg s "$SENDER" '
+      gsub($s + "\\|"; "\n" + $s + "|") | split("\n") | to_entries
       | map(select(.value | contains("|")))
       | map({_id: .key, number: (.value | split("|")[0] | gsub("^\\s+|\\s+$"; "")),
              body: (.value | split("|")[1:] | join("|")), received: ""})
