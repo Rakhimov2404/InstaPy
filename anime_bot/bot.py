@@ -17,7 +17,7 @@ from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
-                           KeyboardButton, Message, ReplyKeyboardMarkup)
+                           KeyboardButton, LinkPreviewOptions, Message, ReplyKeyboardMarkup)
 from dotenv import load_dotenv
 
 from db import DB
@@ -211,6 +211,11 @@ async def send_card(msg: Message, code: str, uid: int | None = None):
         await msg.answer_photo(a["photo"], caption=card_text(a, promo), reply_markup=card_kb(a))
     else:
         await msg.answer(card_text(a, promo), reply_markup=card_kb(a))
+    if a["trailer"]:
+        # The link preview plays the official trailer inside Telegram.
+        await msg.answer(f"▶️ <b>Treyler</b> — shu yerda ko'ring 👇\n{a['trailer']}",
+                         link_preview_options=LinkPreviewOptions(url=a["trailer"],
+                                                                 prefer_large_media=True))
 
 
 def list_kb(rows, extra=None):
