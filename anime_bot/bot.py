@@ -8,6 +8,7 @@ import asyncio
 import html
 import logging
 import os
+import time
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
@@ -24,13 +25,26 @@ from db import DB
 load_dotenv()
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 ADMIN_IDS = {int(x) for x in os.environ["ADMIN_IDS"].replace(" ", "").split(",") if x}
+SUPPORT = os.environ.get("SUPPORT", "RAKHIMOV_24_04").lstrip("@")
 PROMO = os.environ.get("PROMO", "💎 Genshin, Honkai va boshqa o'yinlarga donat — @TezDonatUz_bot")
 db = DB(os.environ.get("DB_PATH", "anime.db"))
 router = Router()
 
 BTN_ADMIN = "🛠 Admin panel"
 BTN_CANCEL = "❌ Bekor qilish"
+BTN_SEARCH = "🔍 Anime izlash"
+BTN_VIP = "💎 VIP"
+BTN_HELP = "📚 Qo'llanma"
+BTN_ADS = "💰 Reklama va homiylik"
 CANCEL_KB = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=BTN_CANCEL)]], resize_keyboard=True)
+SEARCH_KB = InlineKeyboardMarkup(inline_keyboard=[
+    [InlineKeyboardButton(text="🏷 Anime nomi orqali", callback_data="s:name"),
+     InlineKeyboardButton(text="⏱ So'nggi qo'shilganlar", callback_data="s:new")],
+    [InlineKeyboardButton(text="💬 Janr orqali qidirish", callback_data="s:genre")],
+    [InlineKeyboardButton(text="📌 Kod orqali", callback_data="s:code"),
+     InlineKeyboardButton(text="👁 Eng ko'p ko'rilgan", callback_data="s:top")],
+    [InlineKeyboardButton(text="📚 Barcha animelar", callback_data="s:all:0")],
+])
 
 
 def esc(t) -> str:
@@ -42,9 +56,20 @@ def is_admin(uid: int) -> bool:
 
 
 def main_kb(uid: int):
+    rows = [[KeyboardButton(text=BTN_SEARCH)],
+            [KeyboardButton(text=BTN_VIP), KeyboardButton(text=BTN_HELP)],
+            [KeyboardButton(text=BTN_ADS)]]
     if is_admin(uid):
-        return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=BTN_ADMIN)]], resize_keyboard=True)
-    return None
+        rows.append([KeyboardButton(text=BTN_ADMIN)])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+
+
+def is_vip(uid: int) -> bool:
+    return db.vip_until(uid) > time.time()
+
+
+class Find(StatesGroup):
+    name = State()
 
 
 class Add(StatesGroup):
@@ -86,7 +111,7 @@ def join_kb(chs):
 
 async def gate(msg_or_cb, bot: Bot, uid: int) -> bool:
     """True if the user may continue; otherwise asks them to join."""
-    if is_admin(uid):
+    if is_admin(uid) or is_vip(uid):
         return True
     miss = await missing_channels(bot, uid)
     if not miss:
@@ -111,10 +136,8 @@ async def start(msg: Message, state: FSMContext, bot: Bot, command: CommandObjec
         return
     await msg.answer(
         f"🎌 Salom, <b>{esc(msg.from_user.first_name)}</b>! <b>AniSensei</b>ga xush kelibsiz 🌸\n\n"
-        "🔢 Anime <b>kodini</b> yuboring — men u haqida hammasini aytaman:\n"
-        "poster, janr, qismlar, reyting, treyler va qayerda ko'rish mumkinligi.\n\n"
-        "Masalan: <code>1</code>\n"
-        "🔍 Nomi bo'yicha qidirish: <code>/top naruto</code>",
+        "🔢 Anime <b>kodini</b> yuboring yoki <b>🔍 Anime izlash</b> ni bosing.\n"
+        "Poster, janr, qismlar, reyting, treyler va qayerda ko'rish mumkinligini aytaman.",
         reply_markup=main_kb(msg.from_user.id))
 
 
@@ -137,7 +160,7 @@ async def check(cb: CallbackQuery, bot: Bot):
                             reply_markup=main_kb(cb.from_user.id))
 
 
-def card_text(a) -> str:
+def card_text(a, promo=True) -> str:
     lines = [f"🎬 <b>{esc(a['title'])}</b>", ""]
     if a["genre"]:
         lines.append(f"🎭 Janr: {esc(a['genre'])}")
@@ -148,7 +171,7 @@ def card_text(a) -> str:
     if a["about"]:
         lines += ["", f"📝 {esc(a['about'])}"]
     lines += ["", f"🔢 Kod: <code>{esc(a['code'])}</code>"]
-    if PROMO:
+    if PROMO and promo:
         lines += ["", esc(PROMO)]
     return "\n".join(lines)[:1024]
 
@@ -162,16 +185,153 @@ def card_kb(a):
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
-async def send_card(msg: Message, code: str):
+async def send_card(msg: Message, code: str, uid: int | None = None):
     a = db.get(code)
     if not a:
         await msg.answer(f"😔 <code>{esc(code)}</code> kodli anime topilmadi. Kodni tekshirib qayta yuboring.")
         return
     db.seen(code)
+    promo = not is_vip(uid or msg.chat.id)
     if a["photo"]:
-        await msg.answer_photo(a["photo"], caption=card_text(a), reply_markup=card_kb(a))
+        await msg.answer_photo(a["photo"], caption=card_text(a, promo), reply_markup=card_kb(a))
     else:
-        await msg.answer(card_text(a), reply_markup=card_kb(a))
+        await msg.answer(card_text(a, promo), reply_markup=card_kb(a))
+
+
+def list_kb(rows, extra=None):
+    kb = [[InlineKeyboardButton(text=f"{r['title']}"[:60], callback_data=f"a:{r['code']}")]
+          for r in rows]
+    return InlineKeyboardMarkup(inline_keyboard=kb + (extra or []))
+
+
+@router.message(F.text == BTN_SEARCH)
+async def search_menu(msg: Message, state: FSMContext, bot: Bot):
+    await state.clear()
+    if await gate(msg, bot, msg.from_user.id):
+        await msg.answer("🔍 Qidiruv turini tanlang:", reply_markup=SEARCH_KB)
+
+
+@router.callback_query(F.data.startswith("s:"))
+async def search_cb(cb: CallbackQuery, state: FSMContext, bot: Bot):
+    if not await gate(cb, bot, cb.from_user.id):
+        await cb.answer()
+        return
+    await cb.answer()
+    kind = cb.data.split(":")[1]
+    if kind == "name":
+        await state.set_state(Find.name)
+        await cb.message.answer("🏷 Anime nomini yozing:", reply_markup=CANCEL_KB)
+    elif kind == "code":
+        await cb.message.answer("📌 Anime kodini yuboring, masalan <code>1</code>")
+    elif kind in ("new", "top"):
+        rows = db.latest() if kind == "new" else db.popular()
+        head = "⏱ So'nggi qo'shilganlar:" if kind == "new" else "👁 Eng ko'p ko'rilganlar:"
+        await cb.message.answer(head if rows else "Hali anime yo'q.", reply_markup=list_kb(rows))
+    elif kind == "genre":
+        gs = db.genres()
+        if not gs:
+            await cb.message.answer("Hali janrlar yo'q.")
+            return
+        kb = [[InlineKeyboardButton(text=g, callback_data=f"g:{g}"[:64])] for g in gs[:40]]
+        await cb.message.answer("💬 Janrni tanlang:", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+    elif kind == "all":
+        page = int(cb.data.split(":")[2])
+        rows, total = db.page(page)
+        nav = []
+        if page > 0:
+            nav.append(InlineKeyboardButton(text="⬅️", callback_data=f"s:all:{page - 1}"))
+        if (page + 1) * 10 < total:
+            nav.append(InlineKeyboardButton(text="➡️", callback_data=f"s:all:{page + 1}"))
+        text = f"📚 Barcha animelar ({total} ta) — {page + 1}-sahifa:" if rows else "Hali anime yo'q."
+        markup = list_kb(rows, [nav] if nav else None)
+        if page and cb.message.reply_markup:
+            try:
+                await cb.message.edit_text(text, reply_markup=markup)
+                return
+            except Exception:
+                pass
+        await cb.message.answer(text, reply_markup=markup)
+
+
+@router.callback_query(F.data.startswith("g:"))
+async def genre_cb(cb: CallbackQuery, bot: Bot):
+    await cb.answer()
+    if not await gate(cb, bot, cb.from_user.id):
+        return
+    g = cb.data[2:]
+    rows = db.by_genre(g)
+    await cb.message.answer(f"💬 <b>{esc(g)}</b>:" if rows else "Topilmadi.", reply_markup=list_kb(rows))
+
+
+@router.callback_query(F.data.startswith("a:"))
+async def anime_cb(cb: CallbackQuery, bot: Bot):
+    await cb.answer()
+    if await gate(cb, bot, cb.from_user.id):
+        await send_card(cb.message, cb.data[2:], cb.from_user.id)
+
+
+@router.message(Find.name)
+async def find_name(msg: Message, state: FSMContext):
+    if msg.text == BTN_CANCEL:
+        await state.clear()
+        await msg.answer("Bekor qilindi.", reply_markup=main_kb(msg.from_user.id))
+        return
+    q = (msg.text or "").strip()
+    if len(q) < 2:
+        await msg.answer("Kamida 2 ta harf yozing.")
+        return
+    await state.clear()
+    rows = db.search(q)
+    await msg.answer("🔍 Topildi:" if rows else "😔 Topilmadi. Boshqacha yozib ko'ring.",
+                     reply_markup=list_kb(rows) if rows else main_kb(msg.from_user.id))
+    if rows:
+        await msg.answer("⬆️ Animeni tanlang", reply_markup=main_kb(msg.from_user.id))
+
+
+@router.message(F.text == BTN_VIP)
+async def vip(msg: Message):
+    until = db.vip_until(msg.from_user.id)
+    if until > time.time():
+        await msg.answer(f"💎 Siz VIP'siz! Muddati: {time.strftime('%d.%m.%Y', time.localtime(until))}")
+        return
+    await msg.answer(
+        "💎 <b>VIP imkoniyatlari</b>\n\n"
+        "✅ Kanallarga obunasiz foydalanish\n✅ Reklamasiz\n✅ Yangi animelar birinchi bo'lib\n\n"
+        f"Olish uchun yozing: @{esc(SUPPORT)}\nID'ingiz: <code>{msg.from_user.id}</code>")
+
+
+@router.message(F.text == BTN_HELP)
+async def help_(msg: Message):
+    await msg.answer(
+        "📚 <b>Qo'llanma</b>\n\n"
+        "1️⃣ Kanaldagi postdan anime <b>kodini</b> oling\n"
+        "2️⃣ Kodni shu botga yuboring, masalan <code>12</code>\n"
+        "3️⃣ Bot anime haqida ma'lumot, treyler va rasmiy ko'rish joyini beradi\n\n"
+        "🔍 <b>Anime izlash</b> — nomi, janri yoki ro'yxatdan topish\n"
+        "💎 <b>VIP</b> — obunasiz va reklamasiz foydalanish")
+
+
+@router.message(F.text == BTN_ADS)
+async def ads(msg: Message):
+    await msg.answer(f"💰 <b>Reklama va homiylik</b>\n\n👥 Foydalanuvchilar: {db.counts()['users']}\n"
+                     f"Reklama joylash uchun: @{esc(SUPPORT)}")
+
+
+@router.message(Command("vip"))
+async def give_vip(msg: Message, command: CommandObject):
+    if not is_admin(msg.from_user.id):
+        return
+    try:
+        uid, days = (int(x) for x in (command.args or "").split())
+    except ValueError:
+        await msg.answer("Format: <code>/vip USER_ID KUN</code>, masalan <code>/vip 12345 30</code>")
+        return
+    until = db.set_vip(uid, days)
+    await msg.answer(f"💎 VIP berildi: {uid}, {time.strftime('%d.%m.%Y', time.localtime(until))} gacha")
+    try:
+        await msg.bot.send_message(uid, f"💎 Sizga VIP berildi! {days} kun. Rahmat 🌸")
+    except Exception:
+        pass
 
 
 @router.message(Command("top"))
@@ -205,7 +365,8 @@ HELP = ("🛠 <b>Admin</b>\n\n"
         "/list — barcha kodlar\n"
         "/addchannel @kanal [havola] — majburiy kanal qo'shish\n"
         "/delchannel @kanal — kanalni olib tashlash\n"
-        "/stats — statistika\n\n"
+        "/stats — statistika\n"
+        "/vip USER_ID KUN — VIP berish\n\n"
         "⚠️ Kanal tekshirilishi uchun botni o'sha kanalga <b>admin</b> qiling.")
 
 

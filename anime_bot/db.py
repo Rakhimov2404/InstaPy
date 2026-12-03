@@ -19,6 +19,8 @@ class DB:
                     views INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS channels (
                     chat TEXT PRIMARY KEY, title TEXT, link TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS vip (
+                    id INTEGER PRIMARY KEY, until INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS users (
                     id INTEGER PRIMARY KEY, username TEXT, first_seen INTEGER NOT NULL);
             """)
@@ -72,6 +74,47 @@ class DB:
         with closing(self._c()) as c:
             return c.execute("SELECT code, title, views FROM anime ORDER BY "
                              "CAST(code AS INTEGER), code").fetchall()
+
+    def latest(self, n=10):
+        with closing(self._c()) as c:
+            return c.execute("SELECT code, title FROM anime ORDER BY created_at DESC LIMIT ?",
+                             (n,)).fetchall()
+
+    def popular(self, n=10):
+        with closing(self._c()) as c:
+            return c.execute("SELECT code, title FROM anime ORDER BY views DESC LIMIT ?",
+                             (n,)).fetchall()
+
+    def page(self, page, size=10):
+        with closing(self._c()) as c:
+            total = c.execute("SELECT COUNT(*) FROM anime").fetchone()[0]
+            rows = c.execute("SELECT code, title FROM anime ORDER BY title LIMIT ? OFFSET ?",
+                             (size, page * size)).fetchall()
+            return rows, total
+
+    def genres(self):
+        with closing(self._c()) as c:
+            out = set()
+            for (g,) in c.execute("SELECT genre FROM anime WHERE genre IS NOT NULL"):
+                out.update(x.strip().capitalize() for x in g.split(",") if x.strip())
+            return sorted(out)
+
+    def by_genre(self, genre):
+        with closing(self._c()) as c:
+            return c.execute("SELECT code, title FROM anime WHERE genre LIKE ? ORDER BY title "
+                             "LIMIT 30", (f"%{genre}%",)).fetchall()
+
+    # vip: no required channels, no promo line
+    def vip_until(self, uid) -> int:
+        with closing(self._c()) as c:
+            r = c.execute("SELECT until FROM vip WHERE id = ?", (uid,)).fetchone()
+            return r[0] if r else 0
+
+    def set_vip(self, uid, days):
+        until = int(time.time()) + days * 86400
+        with closing(self._c()) as c, c:
+            c.execute("INSERT OR REPLACE INTO vip VALUES (?, ?)", (uid, until))
+        return until
 
     def search(self, text):
         with closing(self._c()) as c:
