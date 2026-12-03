@@ -22,8 +22,9 @@ sleep 3
 if [ -s "$DIR/sms.json" ]; then
   echo "✅ SMS o'qilyapti"
 else
-  echo "❌ SMS o'qilmadi. Termux:API ilovasiga SMS ruxsatini bering va qayta urining:"
-  tail -3 "$DIR/sms_feed.log"
+  echo "⏳ Bank SMS hali yo'q. HUMO'dan (13131) birinchi SMS kelgach avto-to'lov ishlaydi."
+  echo "   (MacroDroid SMS'ni Download/tezdonat/tezdonat_sms.txt ga yozishi kerak)"
+  tail -1 "$DIR/sms_feed.log" 2>/dev/null
 fi
 
 proot-distro login --no-kill-on-exit ubuntu -- bash -lc 'cd ~/InstaPy/store_bot && git pull -q; bash restart.sh'
