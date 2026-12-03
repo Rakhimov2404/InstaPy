@@ -1,5 +1,7 @@
 """SQLite storage for packs (price list) and orders."""
 
+import json
+import random
 import sqlite3
 from contextlib import contextmanager
 import time
@@ -117,6 +119,35 @@ class DB:
                 cols = [r[1] for r in c.execute(f"PRAGMA table_info({table})")]
                 if col not in cols:
                     c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+            # Automatic card payments: each card payment gets a unique amount; a bank SMS
+            # with that amount confirms it (sms_pay.py).
+            c.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS payments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    username TEXT,
+                    kind TEXT NOT NULL,              -- 'order' or 'topup'
+                    amount INTEGER NOT NULL,         -- exact sum the customer must send
+                    base INTEGER NOT NULL,           -- price or top-up before the unique tail
+                    payload TEXT,                    -- JSON: pack_id, ff_id, player_name, extra
+                    status TEXT NOT NULL DEFAULT 'waiting',  -- waiting / matched / closed
+                    ref INTEGER,                     -- order or top-up created for it
+                    sms_key TEXT,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS payments_amount ON payments(amount, status);
+                CREATE TABLE IF NOT EXISTS sms_seen (
+                    key TEXT PRIMARY KEY,
+                    seen_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS kv (
+                    k TEXT PRIMARY KEY,
+                    v TEXT
+                );
+                """
+            )
             c.execute("CREATE INDEX IF NOT EXISTS packs_game ON packs(active, game)")
             c.execute("CREATE INDEX IF NOT EXISTS packs_sku ON packs(yupay_sku_id)")
             if c.execute("SELECT COUNT(*) FROM packs").fetchone()[0] == 0:
@@ -479,6 +510,126 @@ class DB:
             return c.execute(
                 "SELECT * FROM orders WHERE status IN ('pending', 'paid') ORDER BY id"
             ).fetchall()
+
+    # ---- automatic card payments (bank SMS) ----
+    def new_payment(self, user_id, username, kind: str, base: int, payload: dict,
+                    tail_max: int, unique_for: int) -> tuple[int, int]:
+        """Reserve an amount `base + tail` that no payment of the last `unique_for`
+        seconds uses, so one SMS amount can only ever mean one payment."""
+        now = int(time.time())
+        conn = self._conn()
+        conn.isolation_level = None
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            used = {r[0] for r in conn.execute(
+                "SELECT amount FROM payments WHERE created_at >= ?", (now - unique_for,))}
+            free = [t for t in range(1, tail_max + 1) if base + t not in used]
+            if not free:
+                conn.execute("ROLLBACK")
+                raise RuntimeError("no free payment amount")
+            amount = base + random.choice(free[:max(50, len(free) // 4)])
+            pid = conn.execute(
+                "INSERT INTO payments (user_id, username, kind, amount, base, payload, "
+                "status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'waiting', ?, ?)",
+                (user_id, username, kind, amount, base, json.dumps(payload, ensure_ascii=False),
+                 now, now)).lastrowid
+            conn.execute("COMMIT")
+            return pid, amount
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+    def payment(self, pid: int):
+        with closing(self._conn()) as c:
+            return c.execute("SELECT * FROM payments WHERE id = ?", (pid,)).fetchone()
+
+    def waiting_payment(self, amount: int, since: int):
+        with closing(self._conn()) as c:
+            return c.execute(
+                "SELECT * FROM payments WHERE amount = ? AND status = 'waiting' "
+                "AND created_at >= ? ORDER BY id DESC LIMIT 1", (amount, since)).fetchone()
+
+    def link_payment(self, pid: int, ref: int) -> None:
+        """The customer also sent a receipt: remember the order/top-up it created."""
+        with closing(self._conn()) as c, c:
+            c.execute("UPDATE payments SET ref = ?, updated_at = ? WHERE id = ? "
+                      "AND status = 'waiting'", (ref, int(time.time()), pid))
+
+    def settle_payment(self, pid: int, sms_key: str):
+        """Money for payment `pid` arrived: mark the order paid / credit the top-up.
+
+        Atomic and once only. Returns None if the payment was already settled, else
+        {"kind", "ref", "changed"}; changed=False means an admin had already done it."""
+        now = int(time.time())
+        conn = self._conn()
+        conn.isolation_level = None
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            p = conn.execute("SELECT * FROM payments WHERE id = ?", (pid,)).fetchone()
+            if not p or p["status"] != "waiting":
+                conn.execute("ROLLBACK")
+                return None
+            data = json.loads(p["payload"] or "{}")
+            ref, changed = p["ref"], True
+            if p["kind"] == "order":
+                if ref:
+                    changed = conn.execute(
+                        "UPDATE orders SET status = 'paid', updated_at = ? WHERE id = ? "
+                        "AND status IN ('pending', 'rejected')", (now, ref)).rowcount > 0
+                else:
+                    ref = conn.execute(
+                        """INSERT INTO orders (user_id, username, pack_id, pack_title, price,
+                               ff_id, receipt_file_id, status, created_at, updated_at,
+                               player_name, extra, paid_with)
+                           VALUES (?, ?, ?, ?, ?, ?, NULL, 'paid', ?, ?, ?, ?, 'card')""",
+                        (p["user_id"], p["username"], data["pack_id"], data["pack_title"],
+                         p["base"], data["ff_id"], now, now, data.get("player_name"),
+                         data.get("extra"))).lastrowid
+            else:
+                if ref:
+                    t = conn.execute("SELECT status FROM topups WHERE id = ?", (ref,)).fetchone()
+                    changed = bool(t) and t["status"] in ("pending", "rejected")
+                    if changed:
+                        conn.execute("UPDATE topups SET status = 'approved', amount = ?, "
+                                     "updated_at = ? WHERE id = ?", (p["amount"], now, ref))
+                else:
+                    ref = conn.execute(
+                        "INSERT INTO topups (user_id, username, amount, receipt_file_id, status, "
+                        "created_at, updated_at) VALUES (?, ?, ?, NULL, 'approved', ?, ?)",
+                        (p["user_id"], p["username"], p["amount"], now, now)).lastrowid
+                if changed:
+                    conn.execute("INSERT INTO ledger (user_id, amount, kind, ref, created_at) "
+                                 "VALUES (?, ?, 'topup', ?, ?)",
+                                 (p["user_id"], p["amount"], ref, now))
+            conn.execute("UPDATE payments SET status = 'matched', ref = ?, sms_key = ?, "
+                         "updated_at = ? WHERE id = ?", (ref, sms_key, now, pid))
+            conn.execute("COMMIT")
+            return {"kind": p["kind"], "ref": ref, "changed": changed}
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+    def sms_new(self, key: str) -> bool:
+        """Record an SMS as handled. False if it was handled before."""
+        with closing(self._conn()) as c, c:
+            return c.execute("INSERT OR IGNORE INTO sms_seen (key, seen_at) VALUES (?, ?)",
+                             (key, int(time.time()))).rowcount > 0
+
+    def kv_get(self, k: str, default=None):
+        with closing(self._conn()) as c:
+            r = c.execute("SELECT v FROM kv WHERE k = ?", (k,)).fetchone()
+            return r[0] if r else default
+
+    def kv_set(self, k: str, v) -> None:
+        with closing(self._conn()) as c, c:
+            c.execute("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = "
+                      "excluded.v", (k, None if v is None else str(v)))
 
     def stats(self, since: int):
         with closing(self._conn()) as c:

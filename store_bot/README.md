@@ -63,6 +63,35 @@ Telegram kanali shu tokenda ishlayotgan bo'lsa, Claude'ni boshqa botga o'tkazing
    - siz **✅ To'lov keldi** ni bossangiz, buyurtma YuPay'ga ketadi, almaz tushgach mijozga avtomatik xabar boradi;
    - balans yetmasa yoki xato bo'lsa, sizga **🔁 Qayta urinish** tugmasi bilan xabar keladi. Qayta urinish bir buyurtmani ikki marta to'lamaydi.
 
+## Avto-to'lov (bank SMS orqali, YaTT kerak emas)
+
+Bot telefonda (Termux) ishlagani uchun kartaga kelgan pulni bankning SMS'idan o'zi taniydi:
+
+1. Mijoz kartaga to'lashni tanlasa, bot unga **o'ziga xos summa** beradi: `56 000` emas, `56 037` so'm.
+2. Mijoz aynan shu summani o'tkazadi. HUMO `13131` raqamidan SMS keladi:
+   `HUMOCARD *9640: popolnenie 56037.00 UZS; ...; Dostupno: ... UZS`
+3. Bot summani taniydi: buyurtma o'zi tasdiqlanadi, YuPay almazni yuboradi, mijozga xabar boradi.
+   Hisob to'ldirishda ham xuddi shunday: o'tkazilgan summa to'liq balansga tushadi.
+
+Xavfsizlik:
+- faqat `SMS_SENDER` (13131) dan kelgan va faqat sizning kartangiz (`*9640`) ga **popolnenie** SMS'lari o'qiladi; 3D kodlar va boshqa SMS'lar o'qilmaydi;
+- har bir SMS bir marta, har bir to'lov bir marta hisoblanadi; bitta summa 24 soat ichida qayta berilmaydi;
+- **qoldiq tekshiruvi**: oldingi `Dostupno` + summa = yangi `Dostupno` bo'lishi shart. Mos kelmasa (soxta SMS yoki bank SMS'i kelmay qolgan bo'lsa) sizga **✅ Pul keldi, tasdiqlash** tugmasi bilan xabar keladi;
+- mijoz boshqa summa o'tkazsa yoki chek yuborsa, avvalgidek qo'lda tasdiqlaysiz.
+
+Yoqish:
+1. F-Droid'dan **Termux:API** ilovasini o'rnating. Termux'da: `pkg install -y termux-api jq`
+2. Ubuntu ichidagi `.env` ga: `SMS_AUTO=1` (karta oxirgi 4 raqami `CARD_NUMBER` dan olinadi).
+3. Endi botni Termux'da shu bitta buyruq bilan ishga tushiring (SMS o'quvchi + bot + tekshiruv):
+   ```
+   bash $PREFIX/var/lib/proot-distro/installed-rootfs/ubuntu/root/InstaPy/store_bot/termux_start.sh
+   ```
+   Birinchi marta Termux:API SMS ruxsatini so'raydi — **Ruxsat berish**.
+4. Tekshiruvda `✅ Avto-to'lov: karta *9640 ...` chiqsa, tayyor.
+
+SMS o'quvchi to'xtasa, bot 5 daqiqada sizga xabar beradi va cheklar avvalgidek qo'lda tasdiqlanadi.
+Sinov: `venv/bin/python test_sms_pay.py` → `OK`.
+
 ## Mini ilova (Telegram Web App)
 
 `docs/index.html` — to'q ko'k va oltin rangli do'kon sahifasi. Server kerak emas:

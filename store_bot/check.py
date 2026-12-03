@@ -70,6 +70,25 @@ async def main():
 
     games = B.db.games()
     line(bool(games), f"Do'kon: {len(B.db.packs())} ta paket, {len(games)} ta o'yin")
+
+    # Automatic card payments (bank SMS)
+    if not B.SMS_AUTO:
+        print("ℹ️ Avto-to'lov (SMS): o'chiq — yoqish uchun .env ga SMS_AUTO=1")
+    else:
+        import time
+        import sms_pay
+        rows = sms_pay.read_feed(B.SMS_FILE, B.SMS_SENDER)
+        age = sms_pay.feed_age(B.SMS_FILE)
+        if rows is None:
+            line(False, f"Avto-to'lov: {B.SMS_FILE} topilmadi — Termux'da sms_feed.sh ishlamayapti")
+        elif time.time() - age > 300:
+            line(False, f"Avto-to'lov: SMS fayli {int((time.time() - age) // 60)} daqiqadan "
+                        "beri yangilanmagan — sms_feed.sh to'xtagan")
+        else:
+            mine = [r for r in rows if sms_pay.parse(str(r["body"])).card == B.SMS_CARD]
+            line(bool(mine), f"Avto-to'lov: karta *{B.SMS_CARD}, {B.SMS_SENDER} dan "
+                 f"{len(mine)} ta SMS o'qildi" + ("" if mine else
+                 " — karta raqami yoki SMS_SENDER to'g'rimi?"))
     print("\nTayyor. Do'konni ochish uchun botga /start yozing.")
 
 

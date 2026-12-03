@@ -37,6 +37,7 @@ from dotenv import load_dotenv
 import aiohttp
 
 from db import DB, STATUS_LABELS, TOPUP_LABELS
+import sms_pay
 from yupay import (Yupay, YupayError, brand_hero, brand_image, fixed_skus, game_fields,
                    match_key, other_game_skus, pick_brand, player_field, sku_image)
 
@@ -62,8 +63,19 @@ YUPAY_POLL_MINUTES = int(os.environ.get("YUPAY_POLL_MINUTES", "45"))
 USD_RATE = float(os.environ.get("USD_RATE", "12180"))
 MARKUP_PCT = float(os.environ.get("MARKUP_PCT", "15"))
 
+# Automatic card payments from the bank's SMS (sms_pay.py, sms_feed.sh).
+SMS_AUTO = os.environ.get("SMS_AUTO", "").strip().lower() in ("1", "true", "yes", "on")
+SMS_SENDER = os.environ.get("SMS_SENDER", "13131").strip()
+SMS_FILE = os.environ.get("SMS_FILE", "sms.json").strip()
+SMS_CARD = (os.environ.get("SMS_CARD_LAST4", "").strip()
+            or "".join(ch for ch in CARD_NUMBER if ch.isdigit())[-4:])
+SMS_POLL_SECONDS = int(os.environ.get("SMS_POLL_SECONDS", "10"))
+PAY_TAIL_MAX = int(os.environ.get("PAY_TAIL_MAX", "300"))     # unique tail: 1..300 so'm
+PAY_UNIQUE_HOURS = int(os.environ.get("PAY_UNIQUE_HOURS", "24"))
+
 db = DB(DB_PATH)
 yp = Yupay(YUPAY_KEY, YUPAY_URL) if YUPAY_KEY else None
+DP: "Dispatcher | None" = None  # set in main(); used to end a customer's checkout
 router = Router()
 NAMES: dict[int, str] = {}  # first names for the Mini App greeting (memory only)
 
@@ -688,14 +700,24 @@ async def process_ff_id(msg: Message, state: FSMContext, pack_id: int, ff_id: st
         f"💰 Narxi: <b>{som(pack['price'])}</b>\n"
         f"👛 Balansingiz: {som(bal)}\n\n"
     )
+    pay_amount = await reserve_payment(msg.from_user, state, "order", pack["price"], {
+        "pack_id": pack["id"], "pack_title": pack["title"], "ff_id": ff_id,
+        "player_name": player_name,
+        "extra": json.dumps(extra, ensure_ascii=False) if extra else None})
     if bal >= pack["price"]:
         await msg.answer(
             head + f"Balansdan bir bosishda to'lang — {item_word(pack)} darhol yuboriladi 👇\n"
-            "Yoki kartaga to'lab, chek rasmini yuboring.",
+            + ("Yoki kartaga to'lang:\n\n" + card_text() + auto_pay_text(pay_amount)
+               if pay_amount else "Yoki kartaga to'lab, chek rasmini yuboring."),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
                 text=f"💰 Balansdan to'lash · {som(pack['price'])}", callback_data="paybal")]]),
         )
-        await msg.answer("Chek yuborish uchun rasmni shu yerga tashlang 📸", reply_markup=CANCEL_KB)
+        if not pay_amount:
+            await msg.answer("Chek yuborish uchun rasmni shu yerga tashlang 📸",
+                             reply_markup=CANCEL_KB)
+        return
+    if pay_amount:
+        await msg.answer(head + card_text() + auto_pay_text(pay_amount), reply_markup=CANCEL_KB)
         return
     await msg.answer(
         head + card_text() + "\n\nTo'lovni amalga oshirib, <b>chek rasmini (skrinshot)</b> "
@@ -703,6 +725,30 @@ async def process_ff_id(msg: Message, state: FSMContext, pack_id: int, ff_id: st
         "⚠️ Cheksiz to'lov qabul qilinmaydi. Pul o'tkazayotganda chek yoki video "
         "olganingizga ishonch hosil qiling.",
         reply_markup=CANCEL_KB,
+    )
+
+
+async def reserve_payment(user, state: FSMContext, kind: str, base: int, payload: dict):
+    """With SMS_AUTO on, give this checkout its own exact amount. None when off."""
+    if not SMS_AUTO:
+        return None
+    try:
+        pid, amount = db.new_payment(user.id, user.username, kind, base, payload,
+                                     PAY_TAIL_MAX, PAY_UNIQUE_HOURS * 3600)
+    except Exception as e:  # never block a sale: fall back to the receipt flow
+        logging.warning("Could not reserve a payment amount: %s", e)
+        return None
+    await state.update_data(payment_id=pid)
+    return amount
+
+
+def auto_pay_text(amount: int) -> str:
+    return (
+        f"\n\n💵 O'tkaziladigan summa: <b><code>{amount}</code> so'm</b>\n"
+        "❗️ Aynan shu summani o'tkazing (oxirgi raqamlari bilan) — to'lov shu summa "
+        "orqali taniladi.\n"
+        "⚡ Pul kelgach, 1–2 daqiqada <b>avtomatik</b> tasdiqlanadi. Chek yuborish shart emas.\n"
+        "Muammo bo'lsa, chek rasmini shu yerga yuboring 📸"
     )
 
 
@@ -767,6 +813,8 @@ async def got_receipt(msg: Message, state: FSMContext, bot: Bot):
         await state.clear()
         await msg.answer("Paket topilmadi, qaytadan tanlang.", reply_markup=main_kb(msg.from_user.id))
         return
+    if await already_settled(msg, state, data):
+        return
     is_photo = bool(msg.photo)
     file_id = msg.photo[-1].file_id if is_photo else msg.document.file_id
     db.touch_user(msg.from_user.id, msg.from_user.username)
@@ -774,6 +822,8 @@ async def got_receipt(msg: Message, state: FSMContext, bot: Bot):
         msg.from_user.id, msg.from_user.username, pack, data["ff_id"], file_id,
         data.get("player_name"), data.get("extra"),
     )
+    if data.get("payment_id"):  # the bank SMS can still confirm this order by itself
+        db.link_payment(data["payment_id"], order_id)
     await state.clear()
     await msg.answer(
         f"✅ Buyurtma <b>#{order_id}</b> qabul qilindi!\n"
@@ -788,6 +838,18 @@ async def got_receipt(msg: Message, state: FSMContext, bot: Bot):
                        reply_markup=admin_kb(order_id, "pending"))
         except Exception as e:  # admin blocked the bot, etc.
             logging.warning("Could not notify admin %s: %s", admin, e)
+
+
+async def already_settled(msg: Message, state: FSMContext, data: dict) -> bool:
+    """The SMS confirmed this checkout before the receipt arrived: don't make a 2nd order."""
+    p = db.payment(data["payment_id"]) if data.get("payment_id") else None
+    if not p or p["status"] != "matched":
+        return False
+    await state.clear()
+    what = "Buyurtma" if p["kind"] == "order" else "To'ldirish"
+    await msg.answer(f"✅ {what} <b>#{p['ref']}</b> to'lovi allaqachon avtomatik tasdiqlangan. "
+                     "Chek kerak emas.", reply_markup=main_kb(msg.from_user.id))
+    return True
 
 
 @router.message(Buy.receipt)
@@ -1240,6 +1302,13 @@ async def ask_topup_receipt(msg: Message, state: FSMContext, amount: int):
         return
     await state.set_state(Topup.receipt)
     await state.update_data(topup_amount=amount)
+    pay_amount = await reserve_payment(msg.chat, state, "topup", amount, {})
+    if pay_amount:
+        await msg.answer(
+            f"➕ <b>Hisobni to'ldirish</b>\n\n{card_text()}" + auto_pay_text(pay_amount)
+            + f"\n\nBalansingizga o'tkazgan summangiz to'liq ({som(pay_amount)}) tushadi.",
+            reply_markup=CANCEL_KB)
+        return
     await msg.answer(
         f"➕ <b>Hisobni to'ldirish: {som(amount)}</b>\n\n{card_text()}\n\n"
         f"Aynan <b>{som(amount)}</b> o'tkazing va <b>chek rasmini</b> shu yerga yuboring 📸\n"
@@ -1284,9 +1353,13 @@ async def topup_receipt(msg: Message, state: FSMContext, bot: Bot):
         await state.clear()
         await msg.answer("Qaytadan boshlang.", reply_markup=main_kb(msg.from_user.id))
         return
+    if await already_settled(msg, state, data):
+        return
     is_photo = bool(msg.photo)
     file_id = msg.photo[-1].file_id if is_photo else msg.document.file_id
     tid = db.create_topup(msg.from_user.id, msg.from_user.username, amount, file_id)
+    if data.get("payment_id"):
+        db.link_payment(data["payment_id"], tid)
     await state.clear()
     await msg.answer(f"✅ So'rov <b>#{tid}</b> qabul qilindi. To'lov tekshirilgach "
                      f"{som(amount)} balansingizga tushadi.", reply_markup=main_kb(msg.from_user.id))
@@ -1782,6 +1855,140 @@ async def yupay_link(msg: Message, command: CommandObject):
     await msg.answer(f"✅ Bog'landi: {esc(sku['name'])} — ${sku['price_usd']}")
 
 
+# ---------------- automatic card payments (bank SMS) ----------------
+
+async def _to_admins(bot: Bot, text: str, kb=None):
+    for admin in ADMIN_IDS:
+        try:
+            await bot.send_message(admin, text, reply_markup=kb)
+        except Exception as e:
+            logging.warning("Could not notify admin %s: %s", admin, e)
+
+
+async def _end_checkout(bot: Bot, user_id: int, pid: int):
+    """Leave the 'send the receipt' step if the customer is still on this payment."""
+    if DP is None:
+        return
+    try:
+        ctx = DP.fsm.get_context(bot=bot, chat_id=user_id, user_id=user_id)
+        if (await ctx.get_data()).get("payment_id") == pid:
+            await ctx.clear()
+    except Exception as e:
+        logging.warning("Could not clear checkout of %s: %s", user_id, e)
+
+
+async def settle(bot: Bot, pid: int, sms_key: str, how: str) -> bool:
+    """Confirm payment `pid` and tell everyone. False if it was already settled."""
+    res = db.settle_payment(pid, sms_key)
+    if res is None:
+        return False
+    p = db.payment(pid)
+    uid = p["user_id"]
+    await _end_checkout(bot, uid, pid)
+    if res["kind"] == "order":
+        o = db.order(res["ref"])
+        if res["changed"]:
+            pack = db.any_pack(o["pack_id"])
+            auto = bool(yp and pack and pack["yupay_sku_id"])
+            try:
+                await bot.send_message(uid, (
+                    f"✅ To'lov qabul qilindi! Buyurtma <b>#{o['id']}</b>\n"
+                    + (f"⚡ {item_word(pack).capitalize()} yuborilmoqda, 1–5 daqiqada tushadi."
+                       if auto else "Tez orada akkauntingizga tushadi.")),
+                    reply_markup=main_kb(uid))
+            except Exception as e:
+                logging.warning("Could not notify user %s: %s", uid, e)
+            await _to_admins(bot, f"🤖 {how}: {som(p['amount'])} keldi\n\n" + order_text(o),
+                             admin_kb(o["id"], "paid"))
+            if auto:
+                start_delivery(bot, o["id"])
+        else:
+            await _to_admins(bot, f"ℹ️ #{o['id']} uchun {som(p['amount'])} bankdan keldi "
+                                  "(buyurtma oldinroq qo'lda tasdiqlangan).")
+    else:
+        if res["changed"]:
+            try:
+                await bot.send_message(uid, (
+                    f"✅ Balansingizga <b>{som(p['amount'])}</b> tushdi!\n"
+                    f"👛 Balans: <b>{som(db.balance(uid))}</b>\n\n"
+                    "Endi paketni tanlab, balansdan bir bosishda to'lashingiz mumkin 💎"),
+                    reply_markup=main_kb(uid))
+            except Exception as e:
+                logging.warning("Could not notify user %s: %s", uid, e)
+            who = f"@{esc(p['username'])}" if p["username"] else f"id {uid}"
+            await _to_admins(bot, f"🤖 {how}: to'ldirish #{res['ref']} — {who}, "
+                                  f"{som(p['amount'])} balansga tushdi.")
+        else:
+            await _to_admins(bot, f"ℹ️ To'ldirish #{res['ref']} uchun {som(p['amount'])} "
+                                  "bankdan keldi (oldinroq qo'lda tasdiqlangan).")
+    return True
+
+
+async def handle_credit(bot: Bot, c: sms_pay.Credit):
+    since = int(time.time()) - PAY_UNIQUE_HOURS * 3600
+    p = db.waiting_payment(c.amount, since)
+    src = f" ({esc(c.sms.source)})" if c.sms.source else ""
+    if p and c.trusted:
+        await settle(bot, p["id"], c.sms.key, "Avto-tasdiqlandi")
+        return
+    if p:  # matches a checkout, but the balance check failed: an admin decides
+        what = "buyurtma" if p["kind"] == "order" else "to'ldirish"
+        who = f"@{esc(p['username'])}" if p["username"] else f"id {p['user_id']}"
+        await _to_admins(bot, (
+            f"⚠️ Kartaga {som(c.amount)} keldi{src}, {who} ning {what}iga mos.\n"
+            f"Avtomatik tasdiqlanmadi: {esc(c.reason)}.\n"
+            "Bank ilovasida pul tushganini tekshirib, tasdiqlang."),
+            InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                text="✅ Pul keldi, tasdiqlash",
+                callback_data=f"sp:{p['id']}:{c.sms.key}")]]))
+        return
+    await _to_admins(bot, f"💳 Kartaga {som(c.amount)} keldi{src}. Mos keladigan buyurtma "
+                          "topilmadi (mijoz boshqa summa o'tkazgan bo'lishi mumkin). "
+                          "Chek kelsa, odatdagidek tasdiqlang.")
+
+
+@router.callback_query(F.data.startswith("sp:"))
+async def settle_by_admin(cb: CallbackQuery, bot: Bot):
+    if not is_admin(cb.from_user.id):
+        await cb.answer("Ruxsat yo'q", show_alert=True)
+        return
+    _, pid, key = cb.data.split(":")
+    ok = await settle(bot, int(pid), key, "Admin tasdiqladi")
+    if ok:
+        sms_pay.resync(db, key)
+    try:
+        await cb.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await cb.answer("Tasdiqlandi" if ok else "Allaqachon tasdiqlangan", show_alert=not ok)
+
+
+async def sms_loop(bot: Bot):
+    warned = False
+    while True:
+        try:
+            rows = sms_pay.read_feed(SMS_FILE, SMS_SENDER)
+            age = sms_pay.feed_age(SMS_FILE)
+            stale = age is not None and time.time() - age > 300
+            if rows is None or stale:
+                if not warned:
+                    warned = True
+                    await _to_admins(bot, (
+                        "⚠️ Bank SMS'lari o'qilmayapti, avto-to'lov to'xtadi "
+                        f"({'fayl topilmadi' if rows is None else 'fayl 5 daqiqadan beri yangilanmagan'}"
+                        f": {esc(SMS_FILE)}). Termux'da sms_feed.sh ishlayotganini tekshiring. "
+                        "Hozircha cheklarni qo'lda tasdiqlang."))
+            else:
+                if warned:
+                    warned = False
+                    await _to_admins(bot, "✅ Bank SMS'lari yana o'qilyapti, avto-to'lov ishlayapti.")
+                for credit in sms_pay.scan(db, rows, SMS_CARD):
+                    await handle_credit(bot, credit)
+        except Exception:
+            logging.exception("SMS loop error")
+        await asyncio.sleep(SMS_POLL_SECONDS)
+
+
 async def _resume_deliveries(bot: Bot):
     if not yp:
         return
@@ -1809,11 +2016,17 @@ async def main():
     logging.basicConfig(level=logging.INFO)
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     bot.session.middleware(ShrinkTooLongMarkup())
-    dp = Dispatcher()
+    global DP
+    dp = DP = Dispatcher()
     dp.include_router(router)
     await bot.delete_webhook(drop_pending_updates=False)
     await _resume_deliveries(bot)
     asyncio.create_task(catalog_loop())
+    if SMS_AUTO:
+        if len(SMS_CARD) == 4:
+            asyncio.create_task(sms_loop(bot))
+        else:
+            logging.warning("SMS_AUTO is on but the card's last 4 digits are unknown")
     await dp.start_polling(bot)
 
 
