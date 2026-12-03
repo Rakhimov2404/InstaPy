@@ -2,7 +2,9 @@
 # One command in TERMUX: start the SMS feed (automatic card payments), then update and
 # restart the bot inside Ubuntu with the usual health check.
 #
-#   bash $PREFIX/var/lib/proot-distro/installed-rootfs/ubuntu/root/InstaPy/store_bot/termux_start.sh
+#   bash "$(find $PREFIX/var/lib/proot-distro -name termux_start.sh -path "*store_bot*" | head -1)"
+# (the Ubuntu folder is .../proot-distro/containers/ubuntu/rootfs on newer proot-distro,
+#  .../installed-rootfs/ubuntu on older ones)
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 
