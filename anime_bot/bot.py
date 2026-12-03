@@ -22,6 +22,7 @@ from dotenv import load_dotenv
 
 from db import DB
 from lookup import find
+import publish as site
 
 load_dotenv()
 BOT_TOKEN = os.environ["BOT_TOKEN"]
@@ -29,6 +30,7 @@ ADMIN_IDS = {int(x) for x in os.environ["ADMIN_IDS"].replace(" ", "").split(",")
 SUPPORT = os.environ.get("SUPPORT", "RAKHIMOV_24_04").lstrip("@")
 PROMO = os.environ.get("PROMO", "💎 Genshin, Honkai va boshqa o'yinlarga donat — @TezDonatUz_bot")
 db = DB(os.environ.get("DB_PATH", "anime.db"))
+SITE_DIRTY = asyncio.Event()
 router = Router()
 
 BTN_ADMIN = "🛠 Admin panel"
@@ -401,6 +403,7 @@ HELP = ("🛠 <b>Admin</b>\n\n"
         "/delchannel @kanal — kanalni olib tashlash\n"
         "/stats — statistika\n"
         "/vip USER_ID KUN — VIP berish\n"
+        "/sayt — saytni hozir yangilash\n"
         "🎙 Mening videom — animega o'z sharh videongiz (5 daqiqagacha)\n\n"
         "⚠️ Kanal tekshirilishi uchun botni o'sha kanalga <b>admin</b> qiling.")
 
@@ -489,6 +492,7 @@ async def clip_video(msg: Message, state: FSMContext):
         return
     await state.clear()
     db.set_clip(data["code"], v.file_id, (msg.caption or "")[:900] or None)
+    SITE_DIRTY.set()
     await msg.answer("✅ Video qo'shildi! Foydalanuvchilar shunday ko'radi:",
                      reply_markup=main_kb(msg.from_user.id))
     await send_card(msg, data["code"], msg.from_user.id)
@@ -545,6 +549,7 @@ async def quick_pick(cb: CallbackQuery, state: FSMContext):
     card = dict(found[i], code=data["code"])
     await state.clear()
     db.save(card)
+    SITE_DIRTY.set()
     await cb.message.answer("✅ Saqlandi! Foydalanuvchilar shunday ko'radi:",
                             reply_markup=main_kb(cb.from_user.id))
     await send_card(cb.message, card["code"], cb.from_user.id)
@@ -612,6 +617,7 @@ def _register(state_obj, key, next_prompt, idx):
         data = await state.get_data()
         await state.clear()
         db.save(data)
+        SITE_DIRTY.set()
         await msg.answer("✅ Saqlandi! Foydalanuvchilar shunday ko'radi:",
                          reply_markup=main_kb(msg.from_user.id))
         await send_card(msg, data["code"])
@@ -628,6 +634,7 @@ async def delete(msg: Message, command: CommandObject):
         return
     code = (command.args or "").strip()
     await msg.answer("🗑 O'chirildi" if code and db.delete(code) else "Format: <code>/del KOD</code>")
+    SITE_DIRTY.set()
 
 
 @router.message(Command("list"))
@@ -688,6 +695,18 @@ async def del_channel(msg: Message, command: CommandObject):
                      else "Format: <code>/delchannel @kanal</code>")
 
 
+@router.message(Command("sayt"))
+async def site_cmd(msg: Message, bot: Bot):
+    if not is_admin(msg.from_user.id):
+        return
+    try:
+        st = await site.publish(bot, db, force=True)
+    except Exception as e:
+        st = f"xato: {e}"
+    await msg.answer(f"🌐 Sayt: <b>{esc(st)}</b>\nhttps://rakhimov2404.github.io/InstaPy/anime/\n"
+                     "(yangilanish 1–2 daqiqada ko'rinadi)")
+
+
 @router.message(Command("stats"))
 async def stats_cmd(msg: Message):
     if is_admin(msg.from_user.id):
@@ -737,6 +756,7 @@ async def main():
     dp = Dispatcher()
     dp.include_router(router)
     await bot.delete_webhook(drop_pending_updates=False)
+    asyncio.create_task(site.loop(bot, db, SITE_DIRTY))
     await dp.start_polling(bot)
 
 
