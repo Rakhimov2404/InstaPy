@@ -8,11 +8,13 @@
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 
-if ! command -v termux-sms-list >/dev/null || ! command -v jq >/dev/null; then
-  echo "Avval o'rnating:  pkg install -y termux-api jq"
-  echo "va F-Droid'dan Termux:API ilovasini (SMS ruxsati bilan)."
+if ! command -v jq >/dev/null; then
+  echo "Avval o'rnating:  pkg install -y jq"
   exit 1
 fi
+# Play Market Termux has no Termux:API: SMS then come from a file MacroDroid writes
+# in Download/, which Termux reads after  termux-setup-storage  (once).
+[ -r /sdcard/Download ] || echo "ℹ️ Fayldan o'qish uchun bir marta:  termux-setup-storage"
 
 pkill -f 'sms_feed[.]sh' 2>/dev/null
 nohup bash "$DIR/sms_feed.sh" >> "$DIR/sms_feed.log" 2>&1 &
