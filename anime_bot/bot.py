@@ -22,6 +22,7 @@ from dotenv import load_dotenv
 
 from db import DB
 from lookup import find
+import live
 import publish as site
 
 load_dotenv()
@@ -39,6 +40,8 @@ BTN_SEARCH = "🔍 Anime izlash"
 BTN_VIP = "💎 VIP"
 BTN_HELP = "📚 Qo'llanma"
 BTN_ADS = "💰 Reklama va homiylik"
+BTN_NEW = "📅 Bugungi yangi qismlar"
+BTN_QUIZ = "🎯 Viktorina"
 CANCEL_KB = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=BTN_CANCEL)]], resize_keyboard=True)
 SEARCH_KB = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="🏷 Anime nomi orqali", callback_data="s:name"),
@@ -60,6 +63,7 @@ def is_admin(uid: int) -> bool:
 
 def main_kb(uid: int):
     rows = [[KeyboardButton(text=BTN_SEARCH)],
+            [KeyboardButton(text=BTN_NEW), KeyboardButton(text=BTN_QUIZ)],
             [KeyboardButton(text=BTN_VIP), KeyboardButton(text=BTN_HELP)],
             [KeyboardButton(text=BTN_ADS)]]
     if is_admin(uid):
@@ -342,6 +346,9 @@ async def help_(msg: Message):
         "2️⃣ Kodni shu botga yuboring, masalan <code>12</code>\n"
         "3️⃣ Bot anime haqida ma'lumot, treyler va rasmiy ko'rish joyini beradi\n\n"
         "🔍 <b>Anime izlash</b> — nomi, janri yoki ro'yxatdan topish\n"
+        "📅 <b>Bugungi yangi qismlar</b> — bugun qaysi animelarning yangi qismi chiqadi. "
+        "🔔 bosing — yangi qism chiqqanda bot sizga xabar beradi\n"
+        "🎯 <b>Viktorina</b> — personajni toping, ochko yig'ing, haftalik reytingda birinchi bo'ling\n"
         "💎 <b>VIP</b> — obunasiz va reklamasiz foydalanish")
 
 
@@ -382,6 +389,238 @@ async def search(msg: Message, command: CommandObject, bot: Bot):
         return
     await msg.answer("🔍 Topildi:\n\n" + "\n".join(
         f"<code>{esc(r['code'])}</code> — {esc(r['title'])}" for r in rows))
+
+
+# ---------- today's new episodes + reminders ----------
+
+def watch_rows(title: str):
+    from urllib.parse import quote
+    q = quote(title or "")
+    return [[InlineKeyboardButton(text="🆓 Muse Asia", url=f"https://www.youtube.com/@MuseAsia/search?query={q}"),
+             InlineKeyboardButton(text="🆓 Ani-One", url=f"https://www.youtube.com/@AniOneAsia/search?query={q}")],
+            [InlineKeyboardButton(text="🍥 Crunchyroll", url=f"https://www.crunchyroll.com/search?q={q}")]]
+
+
+def hm(at) -> str:
+    return at.strftime("%H:%M") if at else "—"
+
+
+@router.message(F.text == BTN_NEW)
+async def new_eps(msg: Message, state: FSMContext, bot: Bot):
+    await state.clear()
+    db.touch(msg.from_user.id, msg.from_user.username)
+    if not await gate(msg, bot, msg.from_user.id):
+        return
+    wait = await msg.answer("⏳ Bugungi jadval yuklanmoqda...")
+    try:
+        shows = await live.today()
+    except Exception as e:
+        logging.warning("schedule: %s", e)
+        await wait.edit_text("😔 Jadvalni hozir olib bo'lmadi. Birozdan keyin qayta urining.")
+        return
+    if not shows:
+        await wait.edit_text("📅 Bugun yangi qism chiqadigan anime topilmadi.")
+        return
+    now = live.datetime.now(live.LOCAL)
+    shows = sorted(shows, key=lambda s: -s["members"])[:30]
+    shows.sort(key=lambda s: s["at"])
+    kb = [[InlineKeyboardButton(text=f"{'✅' if s['at'] <= now else '🕐'} {hm(s['at'])} · {s['title']}"[:60],
+                                callback_data=f"ep:{s['id']}")] for s in shows]
+    kb.append([InlineKeyboardButton(text="🔔 Mening eslatmalarim", callback_data="subs")])
+    day = live.DAYS_UZ[now.weekday()]
+    await wait.edit_text(
+        f"📅 <b>Bugun, {day} — yangi qismlar</b>\n\n"
+        "Vaqtlar Toshkent vaqtida, Yaponiyada efirga chiqish vaqti.\n"
+        "✅ — chiqdi, 🕐 — hali chiqmagan\n\n"
+        "Animeni bosing va 🔔 <b>Eslatma</b> qo'ying: har hafta yangi qism chiqqanda xabar beraman.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+
+
+def show_kb(s, uid):
+    on = db.is_sub(uid, s["id"])
+    rows = [[InlineKeyboardButton(text="🔕 Eslatmani o'chirish" if on else "🔔 Eslatma qo'yish",
+                                  callback_data=f"sub:{s['id']}")]]
+    return InlineKeyboardMarkup(inline_keyboard=rows + watch_rows(s["title"]))
+
+
+def show_text(s) -> str:
+    lines = [f"🎬 <b>{esc(s['title'])}</b>", ""]
+    if s.get("at"):
+        lines.append(f"🗓 Har {live.DAYS_UZ[s['at'].weekday()].lower()}, {hm(s['at'])} (Toshkent vaqti)")
+    if s.get("episodes"):
+        lines.append(f"📺 Qismlar: {s['episodes']} ta")
+    if s.get("score"):
+        lines.append(f"⭐ Reyting: {s['score']}/10")
+    lines += ["", "Rasmiy joyda ko'ring 👇"]
+    return "\n".join(lines)
+
+
+@router.callback_query(F.data.startswith("ep:"))
+async def ep_cb(cb: CallbackQuery, bot: Bot):
+    await cb.answer()
+    if not await gate(cb, bot, cb.from_user.id):
+        return
+    s = await live.show(int(cb.data[3:]))
+    if not s:
+        await cb.message.answer("😔 Ma'lumot topilmadi.")
+        return
+    if s["photo"]:
+        try:
+            await cb.message.answer_photo(s["photo"], caption=show_text(s),
+                                          reply_markup=show_kb(s, cb.from_user.id))
+            return
+        except Exception as e:
+            logging.warning("photo %s: %s", s["photo"], e)
+    await cb.message.answer(show_text(s), reply_markup=show_kb(s, cb.from_user.id))
+
+
+@router.callback_query(F.data.startswith("sub:"))
+async def sub_cb(cb: CallbackQuery):
+    mal_id = int(cb.data[4:])
+    s = await live.show(mal_id)
+    title = s["title"] if s else "Anime"
+    on = db.subscribe(cb.from_user.id, mal_id, title)
+    await cb.answer("🔔 Eslatma qo'yildi! Yangi qism chiqqanda xabar beraman." if on
+                    else "🔕 Eslatma o'chirildi.", show_alert=on)
+    if s:
+        try:
+            await cb.message.edit_reply_markup(reply_markup=show_kb(s, cb.from_user.id))
+        except Exception:
+            pass
+
+
+@router.callback_query(F.data == "subs")
+async def subs_cb(cb: CallbackQuery):
+    await cb.answer()
+    rows = db.my_subs(cb.from_user.id)
+    if not rows:
+        await cb.message.answer("🔔 Sizda hali eslatma yo'q.\n📅 Bugungi yangi qismlar ro'yxatidan "
+                                "animeni tanlab, 🔔 Eslatma qo'yish ni bosing.")
+        return
+    kb = [[InlineKeyboardButton(text=f"🔕 {r['title']}"[:60], callback_data=f"sub:{r['mal_id']}")]
+          for r in rows]
+    await cb.message.answer("🔔 <b>Mening eslatmalarim</b>\nO'chirish uchun bosing:",
+                            reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+
+
+async def reminder_loop(bot: Bot):
+    """Every 10 minutes: tell subscribers when a show they follow has just aired."""
+    while True:
+        await asyncio.sleep(600)
+        try:
+            watched = db.watched_ids()
+            if not watched:
+                continue
+            now = live.datetime.now(live.LOCAL)
+            for s in await live.today(now):
+                if s["id"] not in watched or not s["at"] or not (
+                        now - live.timedelta(hours=6) <= s["at"] <= now):
+                    continue
+                if not db.mark_notified(s["id"], s["at"].strftime("%Y-%m-%d")):
+                    continue
+                text = (f"🔔 <b>{esc(s['title'])}</b> — yangi qism chiqdi!\n\n"
+                        "Yaponiyada efirga uzatildi. Rasmiy saytlarda odatda bir necha soat ichida "
+                        "paydo bo'ladi 👇")
+                kb = InlineKeyboardMarkup(inline_keyboard=watch_rows(s["title"]) + [[
+                    InlineKeyboardButton(text="🔕 Eslatmani o'chirish", callback_data=f"sub:{s['id']}")]])
+                for uid in db.subscribers(s["id"]):
+                    try:
+                        await bot.send_message(uid, text, reply_markup=kb)
+                    except Exception:
+                        pass
+                    await asyncio.sleep(0.05)
+        except Exception as e:
+            logging.warning("reminder loop: %s", e)
+
+
+# ---------- quiz ----------
+
+def week_key() -> str:
+    y, w, _ = live.datetime.now(live.LOCAL).isocalendar()
+    return f"{y}-{w:02d}"
+
+
+QUIZ_KB = InlineKeyboardMarkup(inline_keyboard=[
+    [InlineKeyboardButton(text="▶️ Boshlash", callback_data="qz:next")],
+    [InlineKeyboardButton(text="🏆 Haftalik reyting", callback_data="qz:top")],
+])
+
+
+@router.message(F.text == BTN_QUIZ)
+async def quiz_menu(msg: Message, state: FSMContext, bot: Bot):
+    await state.clear()
+    db.touch(msg.from_user.id, msg.from_user.username)
+    if not await gate(msg, bot, msg.from_user.id):
+        return
+    await msg.answer(
+        "🎯 <b>Anime viktorina</b>\n\n"
+        "Rasmda personaj chiqadi — u qaysi animedan ekanini toping!\n"
+        "✅ To'g'ri javob — 1 ochko.\n"
+        "🏆 Haftalik reyting har dushanba yangidan boshlanadi.",
+        reply_markup=QUIZ_KB)
+
+
+async def ask(msg: Message, uid: int):
+    try:
+        q = await live.question()
+    except Exception as e:
+        logging.warning("quiz: %s", e)
+        await msg.answer("😔 Savolni hozir tayyorlab bo'lmadi. Birozdan keyin urining.",
+                         reply_markup=QUIZ_KB)
+        return
+    db.quiz_open(uid, q["answer"], q["options"][q["answer"]])
+    kb = [[InlineKeyboardButton(text=o[:60], callback_data=f"qa:{i}")] for i, o in enumerate(q["options"])]
+    caption = "❓ <b>Bu personaj qaysi animedan?</b>"
+    try:
+        await msg.answer_photo(q["photo"], caption=caption,
+                               reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+    except Exception as e:  # the image could not be fetched: try another question
+        logging.warning("quiz photo: %s", e)
+        db.quiz_take(uid)
+        await msg.answer("🔄 Boshqa savol tayyorlanmoqda...")
+        await ask(msg, uid)
+
+
+@router.callback_query(F.data.startswith("qz:"))
+async def quiz_cb(cb: CallbackQuery, bot: Bot):
+    await cb.answer()
+    if not await gate(cb, bot, cb.from_user.id):
+        return
+    if cb.data == "qz:next":
+        await ask(cb.message, cb.from_user.id)
+        return
+    week = week_key()
+    top = db.quiz_top(week)
+    medals = ["🥇", "🥈", "🥉"]
+    lines = [f"{medals[i] if i < 3 else f'{i + 1}.'} {esc(r['name'] or 'Foydalanuvchi')} — "
+             f"{r['ok']} ochko" for i, r in enumerate(top)]
+    me = db.quiz_rank(cb.from_user.id, week)
+    mine = (f"\n\nSiz: {me[0]}-o'rin, {me[1]} ochko ({me[2]} ta savoldan)" if me
+            else "\n\nSiz bu hafta hali o'ynamadingiz.")
+    await cb.message.answer("🏆 <b>Haftalik reyting</b>\n\n" + ("\n".join(lines) or "Hali hech kim o'ynamadi.")
+                            + mine, reply_markup=QUIZ_KB)
+
+
+@router.callback_query(F.data.startswith("qa:"))
+async def answer_cb(cb: CallbackQuery):
+    open_q = db.quiz_take(cb.from_user.id)
+    if not open_q:
+        await cb.answer("Bu savol yopilgan. Yangisini oling 👇")
+        return
+    pick = int(cb.data[3:])
+    ok = pick == open_q["answer"]
+    name = cb.from_user.first_name or cb.from_user.username or "Foydalanuvchi"
+    score = db.quiz_score(cb.from_user.id, name[:40], week_key(), ok)
+    await cb.answer("✅ To'g'ri!" if ok else "❌ Noto'g'ri")
+    result = ("✅ <b>To'g'ri!</b> +1 ochko" if ok else "❌ <b>Noto'g'ri.</b>")
+    result += f"\nJavob: <b>{esc(open_q['title'])}</b>\n\n📊 Bu hafta: {score['ok']} ochko ({score['total']} ta savol)"
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="➡️ Keyingi savol", callback_data="qz:next")],
+        [InlineKeyboardButton(text="🏆 Reyting", callback_data="qz:top")]])
+    try:
+        await cb.message.edit_caption(caption=f"❓ Bu personaj qaysi animedan?\n\n{result}", reply_markup=kb)
+    except Exception:
+        await cb.message.answer(result, reply_markup=kb)
 
 
 # ---------- admin ----------
@@ -757,6 +996,7 @@ async def main():
     dp.include_router(router)
     await bot.delete_webhook(drop_pending_updates=False)
     asyncio.create_task(site.loop(bot, db, SITE_DIRTY))
+    asyncio.create_task(reminder_loop(bot))
     await dp.start_polling(bot)
 
 

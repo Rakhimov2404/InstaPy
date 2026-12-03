@@ -26,6 +26,18 @@ class DB:
                     id INTEGER PRIMARY KEY, until INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS users (
                     id INTEGER PRIMARY KEY, username TEXT, first_seen INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS subs (
+                    uid INTEGER NOT NULL, mal_id INTEGER NOT NULL, title TEXT NOT NULL,
+                    PRIMARY KEY (uid, mal_id));
+                CREATE TABLE IF NOT EXISTS notified (
+                    mal_id INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY (mal_id, day));
+                CREATE TABLE IF NOT EXISTS quiz (
+                    uid INTEGER NOT NULL, week TEXT NOT NULL, name TEXT,
+                    ok INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (uid, week));
+                CREATE TABLE IF NOT EXISTS quiz_open (
+                    uid INTEGER PRIMARY KEY, answer INTEGER NOT NULL, title TEXT NOT NULL,
+                    created INTEGER NOT NULL);
             """)
 
     def _c(self):
@@ -150,3 +162,72 @@ class DB:
     def del_channel(self, chat) -> bool:
         with closing(self._c()) as c, c:
             return c.execute("DELETE FROM channels WHERE chat = ?", (chat,)).rowcount > 0
+
+    # new-episode reminders
+    def subscribe(self, uid, mal_id, title) -> bool:
+        """Toggle; True if now subscribed."""
+        with closing(self._c()) as c, c:
+            if c.execute("DELETE FROM subs WHERE uid = ? AND mal_id = ?", (uid, mal_id)).rowcount:
+                return False
+            c.execute("INSERT INTO subs VALUES (?, ?, ?)", (uid, mal_id, title))
+            return True
+
+    def is_sub(self, uid, mal_id) -> bool:
+        with closing(self._c()) as c:
+            return c.execute("SELECT 1 FROM subs WHERE uid = ? AND mal_id = ?",
+                             (uid, mal_id)).fetchone() is not None
+
+    def my_subs(self, uid):
+        with closing(self._c()) as c:
+            return c.execute("SELECT mal_id, title FROM subs WHERE uid = ? ORDER BY title",
+                             (uid,)).fetchall()
+
+    def subscribers(self, mal_id):
+        with closing(self._c()) as c:
+            return [r[0] for r in c.execute("SELECT uid FROM subs WHERE mal_id = ?", (mal_id,))]
+
+    def watched_ids(self):
+        with closing(self._c()) as c:
+            return {r[0] for r in c.execute("SELECT DISTINCT mal_id FROM subs")}
+
+    def mark_notified(self, mal_id, day) -> bool:
+        """True the first time for this show and day."""
+        with closing(self._c()) as c, c:
+            return c.execute("INSERT OR IGNORE INTO notified VALUES (?, ?)",
+                             (mal_id, day)).rowcount > 0
+
+    # quiz
+    def quiz_open(self, uid, answer, title):
+        with closing(self._c()) as c, c:
+            c.execute("INSERT OR REPLACE INTO quiz_open VALUES (?, ?, ?, ?)",
+                      (uid, answer, title, int(time.time())))
+
+    def quiz_take(self, uid):
+        """The open question, removed so it is answered once."""
+        with closing(self._c()) as c, c:
+            r = c.execute("SELECT answer, title FROM quiz_open WHERE uid = ?", (uid,)).fetchone()
+            c.execute("DELETE FROM quiz_open WHERE uid = ?", (uid,))
+            return r
+
+    def quiz_score(self, uid, name, week, ok: bool):
+        with closing(self._c()) as c, c:
+            c.execute("INSERT INTO quiz VALUES (?, ?, ?, ?, 1) ON CONFLICT(uid, week) DO UPDATE "
+                      "SET name = excluded.name, ok = ok + excluded.ok, total = total + 1",
+                      (uid, week, name, int(ok)))
+            return c.execute("SELECT ok, total FROM quiz WHERE uid = ? AND week = ?",
+                             (uid, week)).fetchone()
+
+    def quiz_top(self, week, n=10):
+        with closing(self._c()) as c:
+            return c.execute("SELECT uid, name, ok, total FROM quiz WHERE week = ? "
+                             "ORDER BY ok DESC, total ASC LIMIT ?", (week, n)).fetchall()
+
+    def quiz_rank(self, uid, week):
+        with closing(self._c()) as c:
+            me = c.execute("SELECT ok, total FROM quiz WHERE uid = ? AND week = ?",
+                           (uid, week)).fetchone()
+            if not me:
+                return None
+            place = c.execute("SELECT COUNT(*) FROM quiz WHERE week = ? AND (ok > ? OR "
+                              "(ok = ? AND total < ?))", (week, me[0], me[0], me[1])).fetchone()[0]
+            return place + 1, me[0], me[1]
