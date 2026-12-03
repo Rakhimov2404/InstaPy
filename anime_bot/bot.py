@@ -21,6 +21,7 @@ from aiogram.types import (CallbackQuery, InlineKeyboardButton, InlineKeyboardMa
 from dotenv import load_dotenv
 
 from db import DB
+from lookup import find
 
 load_dotenv()
 BOT_TOKEN = os.environ["BOT_TOKEN"]
@@ -82,6 +83,11 @@ class Add(StatesGroup):
     about = State()
     trailer = State()
     watch = State()
+
+
+class Quick(StatesGroup):
+    code = State()
+    title = State()
 
 
 class Broadcast(StatesGroup):
@@ -362,7 +368,8 @@ async def search(msg: Message, command: CommandObject, bot: Bot):
 # ---------- admin ----------
 
 PANEL = InlineKeyboardMarkup(inline_keyboard=[
-    [InlineKeyboardButton(text="➕ Anime qo'shish", callback_data="ad:add")],
+    [InlineKeyboardButton(text="⚡ Tez qo'shish (avtomatik)", callback_data="ad:quick")],
+    [InlineKeyboardButton(text="➕ Anime qo'shish (qo'lda)", callback_data="ad:add")],
     [InlineKeyboardButton(text="📋 Kodlar ro'yxati", callback_data="ad:list")],
     [InlineKeyboardButton(text="📢 Kanallar", callback_data="ad:ch")],
     [InlineKeyboardButton(text="📊 Statistika", callback_data="ad:stats")],
@@ -403,6 +410,10 @@ async def panel_cb(cb: CallbackQuery, state: FSMContext):
     await cb.answer()
     if act == "add":
         await start_add(cb.message, state)
+    elif act == "quick":
+        await state.set_state(Quick.code)
+        await cb.message.answer("⚡ <b>Tez qo'shish</b>\n\n🔢 Kod yozing (masalan <code>1</code>):",
+                                reply_markup=CANCEL_KB)
     elif act == "list":
         await list_codes(cb.message)
     elif act == "ch":
@@ -417,6 +428,63 @@ async def panel_cb(cb: CallbackQuery, state: FSMContext):
         await state.set_state(Broadcast.text)
         await cb.message.answer(f"✉️ Xabarni yuboring. U {db.counts()['users']} ta foydalanuvchiga boradi.",
                                 reply_markup=CANCEL_KB)
+
+
+@router.message(Quick.code)
+async def quick_code(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id) or msg.text == BTN_CANCEL:
+        return await cancel(msg, state)
+    code = (msg.text or "").strip()
+    if not code or len(code) > 20:
+        await msg.answer("Qisqa kod yozing, masalan <code>12</code>")
+        return
+    await state.update_data(code=code)
+    await state.set_state(Quick.title)
+    await msg.answer("🎬 Anime <b>nomini</b> yozing (inglizcha yoki yaponcha, masalan "
+                     "<code>Jujutsu Kaisen</code>):")
+
+
+@router.message(Quick.title)
+async def quick_title(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id) or msg.text == BTN_CANCEL:
+        return await cancel(msg, state)
+    q = (msg.text or "").strip()
+    await msg.answer("🔎 Qidirilmoqda...")
+    try:
+        found = await find(q)
+    except Exception as e:
+        await msg.answer(f"❌ Ma'lumot olib bo'lmadi ({esc(e)}). Keyinroq urining yoki qo'lda qo'shing.")
+        return
+    if not found:
+        await msg.answer("😔 Topilmadi. Nomini boshqacha yozing:")
+        return
+    data = await state.get_data()
+    await state.update_data(found=found)
+    kb = [[InlineKeyboardButton(text=f"{f['title']}"[:60], callback_data=f"qp:{i}")]
+          for i, f in enumerate(found)]
+    await msg.answer(f"Qaysi biri? (kod: <code>{esc(data['code'])}</code>)",
+                     reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+
+
+@router.callback_query(F.data.startswith("qp:"))
+async def quick_pick(cb: CallbackQuery, state: FSMContext):
+    if not is_admin(cb.from_user.id):
+        await cb.answer()
+        return
+    data = await state.get_data()
+    found = data.get("found") or []
+    i = int(cb.data[3:])
+    if i >= len(found) or "code" not in data:
+        await cb.answer("Eskirgan, qaytadan boshlang", show_alert=True)
+        return
+    await cb.answer("Saqlandi ✅")
+    card = dict(found[i], code=data["code"])
+    await state.clear()
+    db.save(card)
+    await cb.message.answer("✅ Saqlandi! Foydalanuvchilar shunday ko'radi:",
+                            reply_markup=main_kb(cb.from_user.id))
+    await send_card(cb.message, card["code"], cb.from_user.id)
+    await cb.message.answer("⚡ Yana qo'shish: 🛠 Admin panel → Tez qo'shish")
 
 
 @router.message(Command("add"))
