@@ -7,10 +7,12 @@ Bot qismlarni (videolarni) saqlamaydi va yubormaydi.
 Admin: /add, /del KOD, /list, /addchannel @kanal, /delchannel @kanal, /stats, 🛠 Admin panel.
 Kanal tekshiruvi uchun botni har bir kanalga admin qiling.
 
-## Yangi: bugungi qismlar va viktorina
+## 🎲 Nima ko'ray?
 
-- **📅 Bugungi yangi qismlar** — bugun Yaponiyada efirga chiqadigan animelar (Toshkent vaqtida).
-  Animeni bosib **🔔 Eslatma qo'yish** — yangi qism chiqqanda bot har hafta xabar beradi
-  (har 10 daqiqada tekshiradi). Ma'lumot MyAnimeList'dan (Jikan API) olinadi.
-- **🎯 Viktorina** — personaj rasmi chiqadi, qaysi animedan ekanini topasiz. Haftalik reyting
-  (har dushanba yangidan). G'oliblarni reytingdan ko'rib, o'zingiz sovg'a berishingiz mumkin.
+Menyudagi **🎲 Nima ko'ray?** tugmasi:
+- **Tasodifiy anime** — eng ko'p ko'rilgan 200 ta animedan biri;
+- **Kayfiyatga qarab** — kuldirsin, yig'latsin, jangovar, romantik, sirli, fantastik, qo'rqinchli, sport;
+- **Sevgan animemga o'xshash** — nomini yozasiz, MyAnimeList tavsiyalari chiqadi.
+
+Har tavsiyada poster, janr (o'zbekcha), qismlar, reyting, yil va rasmiy ko'rish tugmalari bor.
+Anime botda bo'lsa, uning kodi ham ko'rsatiladi.

@@ -10,6 +10,7 @@ GENRES_UZ = {
     "Slice of Life": "Hayotiy", "Sports": "Sport", "Supernatural": "G'ayritabiiy",
     "Mystery": "Sirli", "Horror": "Qo'rqinchli", "Suspense": "Hayajonli",
     "Award Winning": "Mukofotli", "Ecchi": "Ecchi", "Gourmet": "Taomlar",
+    "Avant Garde": "Avangard", "Boys Love": "Yaoi", "Girls Love": "Yuri",
 }
 
 
