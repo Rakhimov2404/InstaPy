@@ -1,7 +1,7 @@
 """Publish the anime list to the website (docs/anime/ on GitHub Pages).
 
-Uses the same GitHub token as the store bot (GITHUB_TOKEN in this .env or in
-../store_bot/.env). Posters stored as Telegram file ids are downloaded once and
+Uses GITHUB_TOKEN from this bot's own .env (start.sh copies it once from the
+store's .env if it is missing here). Posters stored as Telegram file ids are downloaded once and
 uploaded as docs/anime/img/<hash>.jpg so browsers can show them.
 """
 
@@ -12,12 +12,9 @@ import logging
 import os
 
 import aiohttp
-from dotenv import dotenv_values
-
-STORE_ENV = dotenv_values(os.path.join(os.path.dirname(__file__), "..", "store_bot", ".env"))
-TOKEN = os.environ.get("GITHUB_TOKEN") or STORE_ENV.get("GITHUB_TOKEN", "")
-REPO = os.environ.get("GITHUB_REPO") or STORE_ENV.get("GITHUB_REPO") or "Rakhimov2404/InstaPy"
-BRANCH = os.environ.get("GITHUB_BRANCH") or STORE_ENV.get("GITHUB_BRANCH", "")
+TOKEN = os.environ.get("GITHUB_TOKEN", "")
+REPO = os.environ.get("GITHUB_REPO") or "Rakhimov2404/InstaPy"
+BRANCH = os.environ.get("GITHUB_BRANCH", "")
 API = os.environ.get("GITHUB_API", "https://api.github.com")
 STATE = {"hash": "", "branch": BRANCH, "error": ""}
 

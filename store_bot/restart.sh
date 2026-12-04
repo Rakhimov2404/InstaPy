@@ -13,9 +13,4 @@ if pgrep -f 'python bot[.]py' >/dev/null; then echo "✅ Bot ishlayapti"; else e
 echo
 echo "===== TEKSHIRUV ====="
 venv/bin/python check.py
-
-# The anime bot (AniSensei) restarts together with the store, if it is set up.
-if [ -f ../anime_bot/.env ]; then
-  echo
-  bash ../anime_bot/start.sh
-fi
+# AniSensei is separate now: it starts with ../anime_bot/start.sh, not with the store.
