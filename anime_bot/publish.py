@@ -12,6 +12,10 @@ import logging
 import os
 
 import aiohttp
+from dotenv import load_dotenv
+
+# bot.py imports this module before its own load_dotenv(), so load .env here too.
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 TOKEN = os.environ.get("GITHUB_TOKEN", "")
 REPO = os.environ.get("GITHUB_REPO") or "Rakhimov2404/InstaPy"
 BRANCH = os.environ.get("GITHUB_BRANCH", "")
