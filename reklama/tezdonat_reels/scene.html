@@ -1,0 +1,59 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;width:540px;height:960px;overflow:hidden;font-family:"DejaVu Sans",Arial,sans-serif;color:#eef2ff}
+body{background:radial-gradient(120% 70% at 50% 0%,#1d3a8a 0%,#0c1c45 45%,#050c22 100%)}
+.s{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;opacity:0}
+.gold{background:linear-gradient(180deg,#fff4c4,#f5c542 55%,#b8861f);-webkit-background-clip:text;color:transparent}
+#glow{position:absolute;left:50%;top:50%;width:700px;height:700px;margin:-350px 0 0 -350px;border-radius:50%;background:radial-gradient(circle,#4fd1ff33,#0000 60%)}
+#s1 img{width:300px;height:300px;border-radius:50%;box-shadow:0 0 60px #f5c54266}
+#s1 h1{font-size:62px;margin:26px 0 6px;font-weight:900;letter-spacing:2px}
+#s1 p{font-size:26px;margin:0;color:#c3cdee}
+#s2 h2{font-size:46px;margin:0 0 8px;font-weight:900}
+#s2 p{font-size:24px;margin:0 0 26px;color:#c3cdee}
+.grid{display:grid;grid-template-columns:repeat(4,104px);gap:16px}
+.grid img{width:104px;height:104px;border-radius:24px;box-shadow:0 8px 20px #0008;border:2px solid #f5c54255}
+#s3 .f{width:440px;margin:12px 0;padding:22px 24px;border-radius:24px;background:#111d3dcc;border:2px solid #f5c54266;font-size:27px;font-weight:700;text-align:left;display:flex;gap:16px;align-items:center}
+#s3 .f b{font-size:40px}
+#s3 h2{font-size:42px;margin:0 0 18px;font-weight:900}
+#s4 h2{font-size:44px;margin:0 0 22px;font-weight:900}
+.card{width:440px;display:flex;align-items:center;gap:18px;margin:10px 0;padding:16px 20px;border-radius:24px;background:linear-gradient(135deg,#172754,#0d1838);border:2px solid #22335f}
+.card img{width:78px;height:78px;border-radius:18px}
+.card .t{flex:1;text-align:left;font-size:25px;font-weight:800}.card .t small{display:block;font-size:17px;color:#8d9bc4;font-weight:600}
+.card .p{font-size:28px;font-weight:900;color:#f5c542;white-space:nowrap}
+#s5 img{width:200px;height:200px;border-radius:50%}
+#s5 h2{font-size:40px;margin:22px 0 10px;font-weight:900}
+#s5 .btn{margin-top:22px;padding:22px 34px;border-radius:22px;font-size:34px;font-weight:900;color:#1a1300;background:linear-gradient(180deg,#ffdd7a,#f5c542);box-shadow:0 0 40px #f5c54288}
+#s5 p{font-size:24px;color:#c3cdee;margin:16px 0 0}
+.spark{position:absolute;color:#fff;opacity:.7;font-size:22px}
+</style></head><body>
+<div id="glow"></div>
+<div class="spark" style="left:60px;top:120px">✦</div><div class="spark" style="right:70px;top:220px;font-size:30px">✦</div><div class="spark" style="left:90px;bottom:160px">✦</div>
+<div class="s" id="s1"><img src="logo.png"><h1 class="gold">TEZ DONAT</h1><p>O'yinlarga tez donat ⚡</p></div>
+<div class="s" id="s2"><h2 class="gold">300+ O'YIN</h2><p>Hammasi bitta botda</p><div class="grid" id="grid"></div></div>
+<div class="s" id="s3"><h2 class="gold">NEGA BIZ?</h2>
+ <div class="f"><b>🤖</b>Avtomatik — 1–5 daqiqada</div>
+ <div class="f"><b>🔒</b>Faqat ID — parol so'ralmaydi</div>
+ <div class="f"><b>✅</b>Nikingiz oldindan tekshiriladi</div></div>
+<div class="s" id="s4"><h2 class="gold">ARZON NARXLAR</h2>
+ <div class="card"><img src="../../docs/img/freefire.jpg"><div class="t">110 💎<small>Free Fire</small></div><div class="p">12 000 so'm</div></div>
+ <div class="card"><img src="../../docs/img/pubg.jpg"><div class="t">60 UC<small>PUBG Mobile</small></div><div class="p">13 500 so'm</div></div>
+ <div class="card"><img src="../../docs/img/mlbb.jpg"><div class="t">55 💎<small>Mobile Legends</small></div><div class="p">12 000 so'm</div></div></div>
+<div class="s" id="s5"><img src="logo.png"><h2 class="gold">Hoziroq sinab ko'ring!</h2><div class="btn">@TezDonatUz_bot</div><p>Telegram'da /start bosing 👇</p></div>
+<script>
+var G=["freefire","pubg","mlbb","genshin","deltaforce","roblox","standoff2","honkaisr","steam","bloodstrike","honorofkings","minecraft"];
+var grid=document.getElementById("grid");G.forEach(function(n){var i=document.createElement("img");i.src="../../docs/img/"+n+".jpg";grid.appendChild(i);});
+var S=[["s1",0,3],["s2",3,6.3],["s3",6.3,9.6],["s4",9.6,12.6],["s5",12.6,15.5]];
+function clamp(x){return Math.max(0,Math.min(1,x));}
+function ease(x){x=clamp(x);return 1-Math.pow(1-x,3);}
+function render(t){
+  document.getElementById("glow").style.transform="scale("+(1+0.08*Math.sin(t*2))+")";
+  S.forEach(function(s){var e=document.getElementById(s[0]);var a=s[1],b=s[2];
+    var op=t<a||t>b?0:Math.min(ease((t-a)/0.35),ease((b-t)/0.3));if(s[0]=="s5")op=t<a?0:ease((t-a)/0.35);
+    e.style.opacity=op;e.style.transform="translateY("+(1-ease((t-a)/0.5))*40+"px)";});
+  var l=document.querySelector("#s1 img");l.style.transform="scale("+(0.6+0.4*ease(t/0.8))+") rotate("+(1-ease(t/0.8))*-20+"deg)";
+  document.querySelectorAll("#grid img").forEach(function(im,i){var k=ease((t-3.2-i*0.12)/0.35);im.style.opacity=k;im.style.transform="scale("+(0.4+0.6*k)+")";});
+  document.querySelectorAll("#s3 .f").forEach(function(f,i){var k=ease((t-6.5-i*0.45)/0.4);f.style.opacity=k;f.style.transform="translateX("+(1-k)*-120+"px)";});
+  document.querySelectorAll("#s4 .card").forEach(function(f,i){var k=ease((t-9.8-i*0.4)/0.4);f.style.opacity=k;f.style.transform="translateX("+(1-k)*120+"px)";});
+  var btn=document.querySelector("#s5 .btn");btn.style.transform="scale("+(1+0.05*Math.sin((t-12.6)*6))+")";
+}
+render(0);
+</script></body></html>

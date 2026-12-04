@@ -1,0 +1,2034 @@
+"""Rakhimov Store: Telegram bot for selling Free Fire diamonds.
+
+Flow: customer picks a pack -> sends Free Fire ID -> pays to the card ->
+sends a receipt photo -> admins approve/reject -> admin tops up and marks
+the order delivered -> customer is notified at every step.
+"""
+
+import asyncio
+import base64
+import hashlib
+import html
+import json
+import logging
+import math
+import os
+import time
+import zlib
+
+from aiogram import Bot, Dispatcher, F, Router
+from aiogram.client.default import DefaultBotProperties
+from aiogram.client.session.middlewares.base import BaseRequestMiddleware
+from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.filters import Command, CommandObject, CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    Message,
+    ReplyKeyboardMarkup,
+    WebAppInfo,
+)
+from dotenv import load_dotenv
+import aiohttp
+
+from db import DB, STATUS_LABELS, TOPUP_LABELS
+import sms_pay
+from yupay import (Yupay, YupayError, brand_hero, brand_image, fixed_skus, game_fields,
+                   match_key, other_game_skus, pick_brand, player_field, sku_image)
+
+load_dotenv()
+
+BOT_TOKEN = os.environ["BOT_TOKEN"]
+ADMIN_IDS = {int(x) for x in os.environ["ADMIN_IDS"].replace(" ", "").split(",") if x}
+CARD_NUMBER = os.environ.get("CARD_NUMBER", "0000 0000 0000 0000")
+CARD_OWNER = os.environ.get("CARD_OWNER", "")
+CARD_BANK = os.environ.get("CARD_BANK", "")
+CARD_PHONE = os.environ.get("CARD_PHONE", "")
+SUPPORT = os.environ.get("SUPPORT_USERNAME", "")
+INSTAGRAM = os.environ.get("INSTAGRAM", "")
+SHOP_NAME = os.environ.get("SHOP_NAME", "Rakhimov Store")
+DB_PATH = os.environ.get("DB_PATH", "store.db")
+WEBAPP_URL = os.environ.get("WEBAPP_URL", "").strip()
+YUPAY_KEY = os.environ.get("YUPAY_KEY", "").strip()
+YUPAY_BRAND = os.environ.get("YUPAY_BRAND", "").strip()
+YUPAY_URL = os.environ.get("YUPAY_URL", "https://api.yupay.uz")
+YUPAY_POLL_SECONDS = int(os.environ.get("YUPAY_POLL_SECONDS", "15"))
+YUPAY_POLL_MINUTES = int(os.environ.get("YUPAY_POLL_MINUTES", "45"))
+# Pricing for games imported from YuPay: cost in $ x rate x (1 + markup), rounded up to 500.
+USD_RATE = float(os.environ.get("USD_RATE", "12180"))
+MARKUP_PCT = float(os.environ.get("MARKUP_PCT", "15"))
+
+# Automatic card payments from the bank's SMS (sms_pay.py, sms_feed.sh).
+SMS_AUTO = os.environ.get("SMS_AUTO", "").strip().lower() in ("1", "true", "yes", "on")
+SMS_SENDER = os.environ.get("SMS_SENDER", "13131").strip()
+SMS_FILE = os.environ.get("SMS_FILE", "sms.json").strip()
+SMS_CARD = (os.environ.get("SMS_CARD_LAST4", "").strip()
+            or "".join(ch for ch in CARD_NUMBER if ch.isdigit())[-4:])
+SMS_POLL_SECONDS = int(os.environ.get("SMS_POLL_SECONDS", "10"))
+PAY_TAIL_MAX = int(os.environ.get("PAY_TAIL_MAX", "300"))     # unique tail: 1..300 so'm
+PAY_UNIQUE_HOURS = int(os.environ.get("PAY_UNIQUE_HOURS", "24"))
+
+db = DB(DB_PATH)
+yp = Yupay(YUPAY_KEY, YUPAY_URL) if YUPAY_KEY else None
+DP: "Dispatcher | None" = None  # set in main(); used to end a customer's checkout
+router = Router()
+NAMES: dict[int, str] = {}  # first names for the Mini App greeting (memory only)
+
+
+@router.message.outer_middleware()
+async def _remember_name(handler, event, data):
+    if event.from_user and event.from_user.first_name:
+        NAMES[event.from_user.id] = event.from_user.first_name[:24]
+    return await handler(event, data)
+
+BTN_BUY = "💎 Almaz sotib olish"
+BTN_ORDERS = "📦 Buyurtmalarim"
+BTN_PRICES = "💰 Narxlar"
+BTN_HELP = "📞 Aloqa"
+BTN_CANCEL = "❌ Bekor qilish"
+BTN_BALANCE = "💰 Balans"
+MIN_TOPUP = int(os.environ.get("MIN_TOPUP", "5000"))
+BTN_ADMIN = "🛠 Admin panel"
+
+_MAIN_ROWS = [
+    [KeyboardButton(text=BTN_BUY)],
+    [KeyboardButton(text=BTN_BALANCE), KeyboardButton(text=BTN_ORDERS)],
+    [KeyboardButton(text=BTN_PRICES), KeyboardButton(text=BTN_HELP)],
+]
+MAIN_KB = ReplyKeyboardMarkup(keyboard=_MAIN_ROWS, resize_keyboard=True)
+ADMIN_MAIN_KB = ReplyKeyboardMarkup(
+    keyboard=_MAIN_ROWS + [[KeyboardButton(text=BTN_ADMIN)]], resize_keyboard=True
+)
+CANCEL_KB = ReplyKeyboardMarkup(
+    keyboard=[[KeyboardButton(text=BTN_CANCEL)]], resize_keyboard=True
+)
+
+
+class Buy(StatesGroup):
+    ff_id = State()
+    receipt = State()
+
+
+class Topup(StatesGroup):
+    amount = State()
+    receipt = State()
+
+
+class Admin(StatesGroup):
+    price = State()
+    new_title = State()
+    new_price = State()
+    broadcast = State()
+
+
+def som(amount: int) -> str:
+    return f"{amount:,}".replace(",", " ") + " so'm"
+
+
+def esc(text) -> str:
+    return html.escape(str(text or ""))
+
+
+def is_admin(user_id: int) -> bool:
+    return user_id in ADMIN_IDS
+
+
+BTN_WEBAPP = "🛍 Do'konni ochish"
+
+
+# Telegram rejects a keyboard whose button URL is too long ("reply markup is too long"),
+# so one button carries one game's packs at most, and we stay well under this size.
+# ---- full catalog for the Mini App (docs/catalog.json on GitHub Pages) ----
+# With a GitHub token the bot publishes every game, price and picture as one file next to
+# the Mini App, so the app shows all games itself; the button URL then only carries the
+# customer's balance and orders. Without a token the app falls back to the URL data.
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
+GITHUB_REPO = os.environ.get("GITHUB_REPO", "").strip()
+GITHUB_BRANCH = os.environ.get("GITHUB_BRANCH", "").strip()
+GITHUB_API = os.environ.get("GITHUB_API", "https://api.github.com")
+CATALOG = {"v": 0, "hash": "", "error": ""}  # what is live on the site
+
+
+def build_catalog() -> dict:
+    games = db.games()
+    fsets, prods, rows, pics = [], [], [], {}
+    for p in db.packs():
+        row = [p["id"], p["title"], p["price"], p["diamonds"]]
+        if p["game"]:
+            fs = p["fields"] or "[]"
+            if fs not in fsets:
+                fsets.append(fs)
+            row += [games.index(p["game"]) if p["game"] in games else 0, fsets.index(fs)]
+            if p["product"]:
+                if p["product"] not in prods:
+                    prods.append(p["product"])
+                row.append(prods.index(p["product"]))
+        rows.append(row)
+        if p["sku_img"]:
+            pics[str(p["id"])] = p["sku_img"]
+    imgs, heroes = db.game_images(), db.game_images("hero")
+    pre = os.path.commonprefix(list(pics.values())) if pics else ""
+    pre = pre[:pre.rfind("/") + 1]
+    return {"g": games, "p": rows, "f": [json.loads(f) for f in fsets], "pn": prods,
+            "gi": [imgs.get("", "")] + [imgs.get(g, "") for g in games],
+            "gh": [heroes.get("", "")] + [heroes.get(g, "") for g in games],
+            "sp": pre, "si": {k: v[len(pre):] for k, v in pics.items()}}
+
+
+def _github_target() -> tuple[str, str]:
+    repo = GITHUB_REPO
+    if not repo and ".github.io/" in WEBAPP_URL:  # https://owner.github.io/repo/
+        owner = WEBAPP_URL.split("//", 1)[1].split(".github.io", 1)[0]
+        repo = owner + "/" + WEBAPP_URL.split(".github.io/", 1)[1].strip("/").split("/")[0]
+    return repo, GITHUB_BRANCH
+
+
+def _catalog_with_digest():
+    cat = build_catalog()
+    return cat, hashlib.sha256(json.dumps(cat, sort_keys=True).encode()).hexdigest()
+
+
+_catalog_dirty = asyncio.Event()
+
+
+def catalog_changed():
+    """Prices or packs changed: publish soon (the loop also checks every few minutes)."""
+    _catalog_dirty.set()
+
+
+async def publish_catalog(force: bool = False) -> str:
+    """Upload docs/catalog.json if the catalog changed. Returns a status line."""
+    if not GITHUB_TOKEN:
+        return "GITHUB_TOKEN yo'q"
+    # Thousands of packs: build in a thread so the bot keeps answering meanwhile.
+    cat, digest = await asyncio.to_thread(_catalog_with_digest)
+    if digest == CATALOG["hash"] and not force:
+        return "o'zgarmagan"
+    repo, branch = _github_target()
+    if not repo:
+        return "GITHUB_REPO yo'q"
+    headers = {"Authorization": f"Bearer {GITHUB_TOKEN}", "Accept": "application/vnd.github+json",
+               "User-Agent": "store-bot"}
+    api = f"{GITHUB_API}/repos/{repo}"
+    async with aiohttp.ClientSession(headers=headers, timeout=aiohttp.ClientTimeout(total=40)) as s:
+        if not branch:  # the branch GitHub Pages serves
+            async with s.get(api + "/pages") as r:
+                if r.status == 200:
+                    branch = (await r.json()).get("source", {}).get("branch", "")
+        if not branch:
+            return "GITHUB_BRANCH aniqlanmadi"
+        path = f"{api}/contents/docs/catalog.json"
+        sha = None
+        async with s.get(path, params={"ref": branch}) as r:
+            if r.status == 200:
+                remote = await r.json()
+                sha = remote.get("sha")
+                try:  # already on the site (e.g. after a restart): don't commit again
+                    old = json.loads(base64.b64decode(remote.get("content") or ""))
+                    v = old.pop("v", 0)
+                    if hashlib.sha256(json.dumps(old, sort_keys=True).encode()).hexdigest() == digest:
+                        CATALOG.update(v=v, hash=digest, error="")
+                        return "o'zgarmagan"
+                except Exception:
+                    pass
+        version = int(time.time())
+        cat["v"] = version
+        body = {"message": "Update store catalog", "branch": branch,
+                "content": base64.b64encode(
+                    json.dumps(cat, ensure_ascii=False, separators=(",", ":")).encode()).decode()}
+        if sha:
+            body["sha"] = sha
+        async with s.put(path, json=body) as r:
+            if r.status not in (200, 201):
+                CATALOG["error"] = f"HTTP {r.status}: {(await r.text())[:200]}"
+                return CATALOG["error"]
+    CATALOG.update(v=version, hash=digest, error="")
+    return "yangilandi"
+
+
+async def catalog_loop():
+    """Publish at start, right after a change, and otherwise check every 10 minutes."""
+    while True:
+        _catalog_dirty.clear()
+        try:
+            await publish_catalog()
+        except Exception as e:
+            CATALOG["error"] = str(e)[:200]
+            logging.warning("Catalog publish failed: %s", e)
+        try:
+            await asyncio.wait_for(_catalog_dirty.wait(), 600)
+            await asyncio.sleep(3)  # let a burst of edits finish first
+        except asyncio.TimeoutError:
+            pass
+
+
+# Starts generous; lowered for good the first time Telegram says a keyboard is too long.
+URL_BUDGET = int(os.environ.get("WEBAPP_URL_BUDGET", "4000"))
+
+
+def _pack_url(data: dict) -> str:
+    raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+    # Query string, not #fragment: Telegram puts its own launch params in the fragment.
+    sep = "&" if "?" in WEBAPP_URL else "?"
+    key = "d"
+    z = zlib.compressobj(9, zlib.DEFLATED, -15)
+    packed = z.compress(raw) + z.flush()
+    if len(packed) < len(raw) * 0.8:  # raw deflate when it pays off
+        raw, key = packed, "z"
+    return WEBAPP_URL + sep + key + "=" + base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def webapp_url(user_id: int, game: str | None = None) -> str:
+    """Mini App URL with the prices of ONE game (None = Free Fire), the names of the
+    other games, and this user's balance and last orders.
+
+    Picking another game in the app asks the bot for that game's button.
+    """
+    games = db.games()
+    fsets, prods, rows = [], [], []
+    for p in db.packs(game):
+        row = [p["id"], p["title"], p["price"], p["diamonds"]]
+        if p["game"]:
+            fs = p["fields"] or "[]"
+            if fs not in fsets:
+                fsets.append(fs)
+            row += [games.index(p["game"]) if p["game"] in games else 0, fsets.index(fs)]
+            if p["product"]:
+                if p["product"] not in prods:
+                    prods.append(p["product"])
+                row.append(prods.index(p["product"]))
+        rows.append(row)
+    data = {"s": SHOP_NAME, "c": SUPPORT, "ig": INSTAGRAM, "p": rows, "n": NAMES.get(user_id, ""),
+            "g": games, "f": [json.loads(f) for f in fsets], "pn": prods,
+            "o": [[o["id"], o["pack_title"][:40], o["price"], o["status"], o["created_at"],
+                   o["paid_with"]] for o in db.user_orders(user_id, 5)],
+            "b": db.balance(user_id), "m": MIN_TOPUP,
+            "k": [CARD_NUMBER, CARD_OWNER, CARD_BANK, CARD_PHONE],
+            "t": [[t["id"], t["amount"], t["status"], t["created_at"]]
+                  for t in db.user_topups(user_id, 5)]}
+    if game is not None:
+        data["sel"] = games.index(game) if game in games else -1
+    if CATALOG["v"]:
+        # The app loads every game from catalog.json; the URL only needs the customer's data,
+        # the open game's name and Free Fire's packs as a fallback.
+        data["cv"] = CATALOG["v"]
+        data["g"] = [game] if game else []
+        data["p"] = [[p["id"], p["title"], p["price"], p["diamonds"]] for p in db.packs(None)]
+        data["f"], data["pn"] = [], []
+        if game:
+            data["sel"] = 0
+        return _fit(data, URL_BUDGET)
+    imgs, heroes = db.game_images(), db.game_images("hero")
+    sel = data.get("sel", -1)
+    if imgs:  # [Free Fire, game 0, game 1, ...]; "" = no picture
+        data["gi"] = [imgs.get("", "")] + [imgs.get(g, "") for g in games]
+    # The wide picture is only shown on the open game's page.
+    hero = heroes.get("" if game is None else game, "")
+    if hero:
+        data["gh"] = [""] * (len(games) + 1)
+        data["gh"][sel + 1] = hero
+    # Pack pictures: {pack id: url without the shared prefix} + the prefix once.
+    pics = {p["id"]: p["sku_img"] for p in db.packs(game) if p["sku_img"]}
+    if pics:
+        pre = os.path.commonprefix(list(pics.values()))
+        pre = pre[:pre.rfind("/") + 1]
+        data["sp"], data["si"] = pre, {str(k): v[len(pre):] for k, v in pics.items()}
+    return _fit(data, URL_BUDGET)
+
+
+def _fit(data: dict, budget: int) -> str:
+    """Encode data, dropping the least important parts until the URL fits the budget."""
+    url = _pack_url(data)
+    if len(url) <= budget:
+        return url
+    sel = data.get("sel", -1)
+    for drop in ("t", "o"):
+        data[drop] = []
+        url = _pack_url(data)
+        if len(url) <= budget:
+            return url
+    # Other games' logos, from the end of the list (Free Fire and the open game stay).
+    gi = data.get("gi") or []
+    keep = {0, sel + 1}
+    idx = [i for i in range(len(gi) - 1, 0, -1) if gi[i] and i not in keep]
+    while idx and len(url) > budget:
+        for i in idx[:max(1, len(idx) // 5)]:
+            gi[i] = ""
+        idx = idx[max(1, len(idx) // 5):]
+        url = _pack_url(data)
+    for drop in ("si", "gh", "gi"):
+        if len(url) <= budget:
+            return url
+        data[drop] = {} if drop == "si" else []
+        url = _pack_url(data)
+    # Without the catalog: other games' names can go before any pack does (the app asks
+    # the bot for a game's button by name; rows only point at the open game).
+    if len(url) > budget and len(data.get("g") or []) > 1 and all(len(r) <= 4 for r in data["p"]):
+        data["g"], data["gi"] = [], []
+        url = _pack_url(data)
+    while len(url) > budget and len(data["p"]) > 1:
+        data["p"] = sorted(data["p"], key=lambda r: r[2])[:max(1, len(data["p"]) * 4 // 5)]
+        url = _pack_url(data)
+    return url
+
+
+def _unpack_url(url: str) -> dict | None:
+    q = url.split("?", 1)[1] if "?" in url else ""
+    for part in q.split("&"):
+        k, _, v = part.partition("=")
+        if k in ("d", "z"):
+            raw = base64.urlsafe_b64decode(v + "=" * (-len(v) % 4))
+            return json.loads(zlib.decompress(raw, -15) if k == "z" else raw)
+    return None
+
+
+def shrink_markup(markup, ratio: float = 0.7) -> bool:
+    """Re-encode every store button smaller. Remembers the lower size for next time."""
+    global URL_BUDGET
+    changed = False
+    for row in getattr(markup, "keyboard", None) or []:
+        for i, b in enumerate(row):
+            if b.web_app and b.web_app.url.startswith(WEBAPP_URL):
+                data = _unpack_url(b.web_app.url)
+                if data is None:
+                    continue
+                limit = int(len(b.web_app.url) * ratio)
+                URL_BUDGET = min(URL_BUDGET, limit)
+                # Buttons are frozen: put a new one in the (mutable) row.
+                row[i] = b.model_copy(update={"web_app": WebAppInfo(url=_fit(data, limit))})
+                changed = True
+    return changed
+
+
+def main_kb(user_id: int, game: str | None = None) -> ReplyKeyboardMarkup:
+    rows = list(_MAIN_ROWS)
+    if WEBAPP_URL:
+        # The Mini App is the whole store: rebuilt on every send so it always carries
+        # current prices, balance and orders. Must stay a reply-keyboard button —
+        # only those can send the order back to the bot (web_app_data).
+        if game is None:
+            rows = [[KeyboardButton(text=BTN_WEBAPP, web_app=WebAppInfo(url=webapp_url(user_id)))]]
+        else:
+            # One button: the game's store. Free Fire / other games are picked inside it.
+            rows = [[KeyboardButton(text=f"🛍 {game}"[:40],
+                                    web_app=WebAppInfo(url=webapp_url(user_id, game)))]]
+    if is_admin(user_id):
+        rows = rows + [[KeyboardButton(text=BTN_ADMIN)]]
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+
+
+def packs_kb() -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text=f"{p['title']} — {som(p['price'])}",
+                              callback_data=f"pack:{p['id']}")]
+        for p in db.packs(None)
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def admin_kb(order_id: int, status: str) -> InlineKeyboardMarkup | None:
+    o = db.order(order_id)
+    if status == "pending":
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ To'lov keldi", callback_data=f"ok:{order_id}"),
+            InlineKeyboardButton(text="❌ Rad etish", callback_data=f"no:{order_id}"),
+        ]])
+    if status == "paid":
+        rows = [[InlineKeyboardButton(text="🎁 Almaz yuborildi (qo'lda)", callback_data=f"done:{order_id}")]]
+        if yp:
+            rows.append([InlineKeyboardButton(text="🤖 YuPay orqali yuborish / tekshirish",
+                                              callback_data=f"yp:go:{order_id}")])
+        if o and o["paid_with"] == "balance":
+            rows.append([InlineKeyboardButton(text="↩️ Bekor qilish va balansga qaytarish",
+                                              callback_data=f"rf:{order_id}")])
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+    return None
+
+
+def order_text(o) -> str:
+    who = f"@{esc(o['username'])}" if o["username"] else f"id {o['user_id']}"
+    return (
+        f"🧾 <b>Buyurtma #{o['id']}</b>\n"
+        f"👤 Mijoz: {who} (<code>{o['user_id']}</code>)\n"
+        f"💎 Paket: {esc(o['pack_title'])}\n"
+        f"💰 Summa: {som(o['price'])}"
+        + (" (💰 balansdan)" if o["paid_with"] == "balance" else "") + "\n"
+        + order_ids_text(o) + "\n"
+        f"📌 Holat: {STATUS_LABELS[o['status']]}"
+        + (f"\n🤖 YuPay: {YP_LABELS.get(o['yupay_state'], o['yupay_state'])}"
+           if o["yupay_state"] else "")
+    )
+
+
+def order_ids_text(o) -> str:
+    pack = db.any_pack(o["pack_id"])
+    name = f" ({esc(o['player_name'])})" if o["player_name"] else ""
+    if not (pack and pack["game"]):
+        return f"🎮 Free Fire ID: <code>{esc(o['ff_id'])}</code>{name}"
+    extra = json.loads(o["extra"]) if o["extra"] else {}
+    labels = dict(json.loads(pack["fields"] or "[]"))
+    vals = extra or {pack["yupay_field"] or "id": o["ff_id"]}
+    parts = [f"{esc(labels.get(k, k))}: <code>{esc(v)}</code>" for k, v in vals.items()]
+    return f"🎮 {esc(pack['game'])} · " + " · ".join(parts) + name
+
+
+def pack_fields(pack) -> list:
+    """[[key, label], ...] the customer fills in; [] for Free Fire packs (just the ID)."""
+    return json.loads(pack["fields"]) if pack and pack["game"] and pack["fields"] else []
+
+
+def item_word(pack) -> str:
+    return "buyurtma" if pack and pack["game"] else "almaz"
+
+
+YP_LABELS = {
+    "sending": "yuborilmoqda",
+    "sent": "buyurtma berildi, yetkazilishi kutilmoqda",
+    "delivered": "✅ yetkazildi",
+    "failed": "❌ bajarilmadi",
+    "nofunds": "⚠️ balans yetarli emas",
+    "error": "⚠️ xato",
+}
+
+
+# ---------------- customer side ----------------
+
+@router.message(CommandStart())
+async def start(msg: Message, state: FSMContext):
+    await state.clear()
+    db.touch_user(msg.from_user.id, msg.from_user.username)
+    await msg.answer(
+        f"💎 Assalomu alaykum! <b>{esc(SHOP_NAME)}</b>ga xush kelibsiz 👋\n\n"
+        + (("⚡ O'yinlarga ID orqali tez donat qilamiz:\n"
+            "💎 Free Fire" + "".join(f" · {esc(g)}" for g in db.games()[:6])
+            + (" va boshqalar" if len(db.games()) > 6 else "") + "\n"
+            "🤖 Avtomatik yetkazish · 🔒 Faqat ID kerak\n\n") if db.games() else
+           ("⚡ Free Fire olmoslarini ID orqali tez to'ldiramiz\n"
+            "🌍 Server: Free Fire (CIS)\n"
+            "🔥 Katta paket — har bir olmos arzonroq!\n\n"))
+        + ("Pastdagi <b>🛍 Do'konni ochish</b> tugmasini bosing 👇" if WEBAPP_URL
+           else "Pastdagi tugmalardan foydalaning 👇"),
+        reply_markup=main_kb(msg.from_user.id),
+    )
+
+
+@router.message(F.text == BTN_CANCEL)
+async def cancel(msg: Message, state: FSMContext):
+    await state.clear()
+    await msg.answer("Bekor qilindi.", reply_markup=main_kb(msg.from_user.id))
+
+
+@router.message(F.text == BTN_PRICES)
+async def prices(msg: Message):
+    lines = [f"• {esc(p['title'])} — <b>{som(p['price'])}</b>" for p in db.packs(None)]
+    more = ("\n\n🎮 Boshqa o'yinlar: " + ", ".join(db.games())) if db.games() else ""
+    await msg.answer("💰 <b>Narxlar:</b>\n\n" + "\n".join(lines) + more)
+
+
+@router.message(F.text == BTN_HELP)
+async def help_(msg: Message):
+    contact = f"@{esc(SUPPORT)}" if SUPPORT else "shu bot orqali"
+    insta = f"\n📲 Instagram: @{esc(INSTAGRAM)}" if INSTAGRAM else ""
+    await msg.answer(
+        "📩 Savollar bo'yicha: " + contact + insta + "\n\n"
+        "Qanday ishlaydi:\n"
+        "1. Paketni tanlang\n"
+        "2. Free Fire ID'ingizni yuboring\n"
+        "3. Kartaga to'lang va chek rasmini yuboring\n"
+        "4. To'lov tasdiqlangach almaz akkauntingizga tushadi"
+    )
+
+
+@router.message(F.text == BTN_ORDERS)
+async def my_orders(msg: Message):
+    rows = db.user_orders(msg.from_user.id)
+    if not rows:
+        await msg.answer("Sizda hali buyurtmalar yo'q.")
+        return
+    lines = [
+        f"#{o['id']} · {esc(o['pack_title'])} · {som(o['price'])}\n   {STATUS_LABELS[o['status']]}"
+        for o in rows
+    ]
+    await msg.answer("📦 <b>Buyurtmalaringiz:</b>\n\n" + "\n\n".join(lines)
+                     + f"\n\n👛 Balans: {som(db.balance(msg.from_user.id))}")
+
+
+@router.message(F.text == BTN_BUY)
+async def buy(msg: Message, state: FSMContext):
+    await state.clear()
+    await msg.answer("Kerakli paketni tanlang 👇", reply_markup=packs_kb())
+
+
+@router.callback_query(F.data.startswith("pack:"))
+async def pick_pack(cb: CallbackQuery, state: FSMContext):
+    pack = db.pack(int(cb.data.split(":")[1]))
+    if not pack:
+        await cb.answer("Bu paket endi mavjud emas", show_alert=True)
+        return
+    await state.set_state(Buy.ff_id)
+    await state.update_data(pack_id=pack["id"])
+    fields = pack_fields(pack)
+    ask = ("🎮 Free Fire <b>ID</b> raqamingizni yuboring (profilingizdagi raqam):" if not fields
+           else "Yuboring (bo'sh joy bilan ajratib): " + ", ".join(f"<b>{esc(f[1])}</b>" for f in fields))
+    await cb.message.answer(f"Tanlandi: <b>{esc(pack['title'])}</b> — {som(pack['price'])}\n\n" + ask,
+                            reply_markup=CANCEL_KB)
+    await cb.answer()
+
+
+@router.message(Buy.ff_id)
+async def got_ff_id(msg: Message, state: FSMContext):
+    data = await state.get_data()
+    fields = pack_fields(db.pack(data["pack_id"]))
+    if len(fields) > 1:
+        vals = (msg.text or "").split()
+        if len(vals) != len(fields):
+            await msg.answer("Kerak: " + ", ".join(esc(f[1]) for f in fields)
+                             + " — bo'sh joy bilan ajratib yuboring.", reply_markup=CANCEL_KB)
+            return
+        extra = {f[0]: v for f, v in zip(fields, vals)}
+        await process_ff_id(msg, state, data["pack_id"], vals[0], extra=extra)
+        return
+    ff_id = (msg.text or "").strip().replace(" ", "")
+    await process_ff_id(msg, state, data["pack_id"], ff_id)
+
+
+@router.message(F.web_app_data)
+async def from_webapp(msg: Message, state: FSMContext):
+    """Order sent from the Mini App: {"pack_id": int, "ff_id": "digits"}."""
+    try:
+        d = json.loads(msg.web_app_data.data)
+        if d.get("action") == "game":
+            await state.clear()
+            name = str(d.get("name") or "")
+            game = name if name in db.games() else None
+            await msg.answer(
+                (f"🎮 <b>{esc(game)}</b> do'koni tayyor — pastdagi tugmani bosing 👇" if game
+                 else "💎 Free Fire do'koni — pastdagi tugmani bosing 👇"),
+                reply_markup=main_kb(msg.from_user.id, game))
+            return
+        if d.get("action") == "topup":
+            await state.clear()
+            db.touch_user(msg.from_user.id, msg.from_user.username)
+            await ask_topup_receipt(msg, state, int(d.get("amount") or 0))
+            return
+        pack_id, ff_id = int(d.get("pack_id") or 0), str(d["ff_id"]).strip()
+        extra = {str(k): str(v).strip() for k, v in (d.get("f") or {}).items()} or None
+    except (ValueError, KeyError, TypeError):
+        await msg.answer("Buyurtma ma'lumoti noto'g'ri. Qaytadan urinib ko'ring.")
+        return
+    await state.clear()
+    db.touch_user(msg.from_user.id, msg.from_user.username)
+    if not db.pack(pack_id) and d.get("title"):
+        # Page used its built-in price list: match by title, charge today's price.
+        pack_id = next((p["id"] for p in db.packs() if p["title"] == d["title"]), 0)
+    if not db.pack(pack_id):
+        await msg.answer("Bu paket endi mavjud emas. Do'konni qayta oching.",
+                         reply_markup=main_kb(msg.from_user.id))
+        return
+    await state.set_state(Buy.ff_id)
+    await state.update_data(pack_id=pack_id)
+    await process_ff_id(msg, state, pack_id, ff_id, auto_balance=d.get("pay") == "balance",
+                        extra=extra)
+
+
+async def process_ff_id(msg: Message, state: FSMContext, pack_id: int, ff_id: str,
+                        auto_balance: bool = False, extra: dict | None = None):
+    pack = db.pack(pack_id)
+    if not pack:
+        await state.clear()
+        await msg.answer("Paket topilmadi, qaytadan tanlang.", reply_markup=main_kb(msg.from_user.id))
+        return
+    fields = pack_fields(pack)
+    if fields:
+        given = extra if extra is not None else {fields[0][0]: ff_id}
+        extra = {f[0]: str(given.get(f[0], "")).strip() for f in fields}
+        missing = [f[1] for f in fields if not extra[f[0]] or len(extra[f[0]]) > 64]
+        if missing:
+            await msg.answer("❌ To'ldirilmagan: " + ", ".join(esc(m) for m in missing)
+                             + ". Do'konni qayta oching.", reply_markup=main_kb(msg.from_user.id))
+            await state.clear()
+            return
+        ff_id = extra[fields[0][0]]
+    elif not (ff_id.isdigit() and 6 <= len(ff_id) <= 13):
+        await msg.answer("ID faqat raqamlardan iborat bo'lishi kerak (6–13 ta). Qaytadan yuboring:",
+                         reply_markup=CANCEL_KB)
+        return
+    else:
+        extra = None
+    player_name = None
+    # The checker takes one id; skip it for games that need more (e.g. id + server).
+    if yp and pack["yupay_brand"] and len(fields) <= 1:
+        try:
+            await msg.bot.send_chat_action(msg.chat.id, "typing")
+        except Exception:
+            pass
+        try:
+            v = await asyncio.wait_for(yp.validate_player(pack["yupay_brand"], ff_id), 8)
+        except Exception as e:  # checker down: never block the sale on it
+            logging.warning("YuPay validate failed: %s", e)
+            v = {"status": "error"}
+        if v.get("status") == "invalid":
+            game = esc(pack["game"] or "Free Fire (CIS)")
+            if v.get("reason") == "wrong_region":
+                await msg.answer(f"❌ Bu akkaunt boshqa server (region)da. Biz faqat <b>{game}</b> "
+                                 "uchun to'ldiramiz.\nID'ni tekshirib, qaytadan yuboring:")
+            else:
+                await msg.answer(f"❌ Bunday {game} ID topilmadi. Tekshirib, qaytadan yuboring:")
+            if fields:  # came from the Mini App form: start over there
+                await state.clear()
+                await msg.answer("Do'konni qayta oching 👇", reply_markup=main_kb(msg.from_user.id))
+            return
+        if v.get("status") == "valid":
+            player_name = v.get("name")
+    await state.update_data(ff_id=ff_id, player_name=player_name,
+                            extra=json.dumps(extra, ensure_ascii=False) if extra else None)
+    await state.set_state(Buy.receipt)
+    bal = db.balance(msg.from_user.id)
+    if auto_balance and bal >= pack["price"]:
+        await pay_with_balance(msg.bot, msg.from_user, msg.chat.id, state)
+        return
+    head = (
+        f"🧾 <b>Buyurtma:</b> {esc(pack['title'])}\n"
+        + (" · ".join(f"{esc(f[1])}: <code>{esc(extra[f[0]])}</code>" for f in fields) if fields
+           else f"🎮 ID: <code>{esc(ff_id)}</code>")
+        + (f"\n👤 Akkaunt: <b>{esc(player_name)}</b>" if player_name else "") + "\n"
+        f"💰 Narxi: <b>{som(pack['price'])}</b>\n"
+        f"👛 Balansingiz: {som(bal)}\n\n"
+    )
+    pay_amount = await reserve_payment(msg.from_user, state, "order", pack["price"], {
+        "pack_id": pack["id"], "pack_title": pack["title"], "ff_id": ff_id,
+        "player_name": player_name,
+        "extra": json.dumps(extra, ensure_ascii=False) if extra else None})
+    if bal >= pack["price"]:
+        await msg.answer(
+            head + f"Balansdan bir bosishda to'lang — {item_word(pack)} darhol yuboriladi 👇\n"
+            + ("Yoki kartaga to'lang:\n\n" + card_text() + auto_pay_text(pay_amount)
+               if pay_amount else "Yoki kartaga to'lab, chek rasmini yuboring."),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                text=f"💰 Balansdan to'lash · {som(pack['price'])}", callback_data="paybal")]]),
+        )
+        if not pay_amount:
+            await msg.answer("Chek yuborish uchun rasmni shu yerga tashlang 📸",
+                             reply_markup=CANCEL_KB)
+        return
+    if pay_amount:
+        await msg.answer(head + card_text() + auto_pay_text(pay_amount), reply_markup=CANCEL_KB)
+        return
+    await msg.answer(
+        head + card_text() + "\n\nTo'lovni amalga oshirib, <b>chek rasmini (skrinshot)</b> "
+        "shu yerga yuboring 📸\n"
+        "⚠️ Cheksiz to'lov qabul qilinmaydi. Pul o'tkazayotganda chek yoki video "
+        "olganingizga ishonch hosil qiling.",
+        reply_markup=CANCEL_KB,
+    )
+
+
+async def reserve_payment(user, state: FSMContext, kind: str, base: int, payload: dict):
+    """With SMS_AUTO on, give this checkout its own exact amount. None when off."""
+    if not SMS_AUTO:
+        return None
+    try:
+        pid, amount = db.new_payment(user.id, user.username, kind, base, payload,
+                                     PAY_TAIL_MAX, PAY_UNIQUE_HOURS * 3600)
+    except Exception as e:  # never block a sale: fall back to the receipt flow
+        logging.warning("Could not reserve a payment amount: %s", e)
+        return None
+    await state.update_data(payment_id=pid)
+    return amount
+
+
+def auto_pay_text(amount: int) -> str:
+    return (
+        f"\n\n💵 O'tkaziladigan summa: <b><code>{amount}</code> so'm</b>\n"
+        "❗️ Aynan shu summani o'tkazing (oxirgi raqamlari bilan) — to'lov shu summa "
+        "orqali taniladi.\n"
+        "⚡ Pul kelgach, 1–2 daqiqada <b>avtomatik</b> tasdiqlanadi. Chek yuborish shart emas.\n"
+        "Muammo bo'lsa, chek rasmini shu yerga yuboring 📸"
+    )
+
+
+def card_text() -> str:
+    bank = f" ({esc(CARD_BANK)})" if CARD_BANK else ""
+    owner = f"\n👤 {esc(CARD_OWNER)}" if CARD_OWNER else ""
+    phone = f"\n📱 Ulangan raqam: {esc(CARD_PHONE)}" if CARD_PHONE else ""
+    return f"💳 Karta{bank}: <code>{esc(CARD_NUMBER)}</code>{owner}{phone}"
+
+
+async def pay_with_balance(bot: Bot, user, chat_id: int, state: FSMContext) -> bool:
+    data = await state.get_data()
+    pack = db.pack(data.get("pack_id") or 0)
+    if not pack or not data.get("ff_id"):
+        await bot.send_message(chat_id, "Buyurtma eskirgan. Qaytadan tanlang.",
+                               reply_markup=main_kb(user.id))
+        await state.clear()
+        return False
+    order_id = db.buy_with_balance(user.id, user.username, pack, data["ff_id"],
+                                   data.get("player_name"), data.get("extra"))
+    if order_id is None:
+        await bot.send_message(chat_id, (
+            f"❌ Balans yetarli emas. Balansingiz: {som(db.balance(user.id))}.\n"
+            "Hisobni to'ldiring yoki kartaga to'lab chek yuboring."))
+        return False
+    await state.clear()
+    auto = bool(yp and pack["yupay_sku_id"])
+    await bot.send_message(chat_id, (
+        f"✅ Buyurtma <b>#{order_id}</b> balansdan to'landi!\n"
+        f"👛 Qolgan balans: {som(db.balance(user.id))}\n"
+        + (f"⚡ {item_word(pack).capitalize()} yuborilmoqda, 1–5 daqiqada tushadi." if auto
+           else f"{item_word(pack).capitalize()} tez orada yuboriladi.")), reply_markup=main_kb(user.id))
+    o = db.order(order_id)
+    for admin in ADMIN_IDS:
+        try:
+            await bot.send_message(admin, "🆕 " + order_text(o), reply_markup=admin_kb(order_id, "paid"))
+        except Exception as e:
+            logging.warning("Could not notify admin %s: %s", admin, e)
+    if auto:
+        start_delivery(bot, order_id)
+    return True
+
+
+@router.callback_query(F.data == "paybal")
+async def paybal_cb(cb: CallbackQuery, state: FSMContext, bot: Bot):
+    if await state.get_state() != Buy.receipt.state:
+        await cb.answer("Buyurtma eskirgan, qaytadan tanlang", show_alert=True)
+        return
+    await cb.answer()
+    try:
+        await cb.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await pay_with_balance(bot, cb.from_user, cb.message.chat.id, state)
+
+
+@router.message(Buy.receipt, F.photo | F.document)
+async def got_receipt(msg: Message, state: FSMContext, bot: Bot):
+    data = await state.get_data()
+    pack = db.pack(data["pack_id"])
+    if not pack:
+        await state.clear()
+        await msg.answer("Paket topilmadi, qaytadan tanlang.", reply_markup=main_kb(msg.from_user.id))
+        return
+    if await already_settled(msg, state, data):
+        return
+    is_photo = bool(msg.photo)
+    file_id = msg.photo[-1].file_id if is_photo else msg.document.file_id
+    db.touch_user(msg.from_user.id, msg.from_user.username)
+    order_id = db.create_order(
+        msg.from_user.id, msg.from_user.username, pack, data["ff_id"], file_id,
+        data.get("player_name"), data.get("extra"),
+    )
+    if data.get("payment_id"):  # the bank SMS can still confirm this order by itself
+        db.link_payment(data["payment_id"], order_id)
+    await state.clear()
+    await msg.answer(
+        f"✅ Buyurtma <b>#{order_id}</b> qabul qilindi!\n"
+        f"To'lov tekshirilgach {item_word(pack)} akkauntingizga tushadi. Odatda 5–30 daqiqa.",
+        reply_markup=main_kb(msg.from_user.id),
+    )
+    o = db.order(order_id)
+    for admin in ADMIN_IDS:
+        try:
+            send = bot.send_photo if is_photo else bot.send_document
+            await send(admin, file_id, caption=order_text(o),
+                       reply_markup=admin_kb(order_id, "pending"))
+        except Exception as e:  # admin blocked the bot, etc.
+            logging.warning("Could not notify admin %s: %s", admin, e)
+
+
+async def already_settled(msg: Message, state: FSMContext, data: dict) -> bool:
+    """The SMS confirmed this checkout before the receipt arrived: don't make a 2nd order."""
+    p = db.payment(data["payment_id"]) if data.get("payment_id") else None
+    if not p or p["status"] != "matched":
+        return False
+    await state.clear()
+    what = "Buyurtma" if p["kind"] == "order" else "To'ldirish"
+    await msg.answer(f"✅ {what} <b>#{p['ref']}</b> to'lovi allaqachon avtomatik tasdiqlangan. "
+                     "Chek kerak emas.", reply_markup=main_kb(msg.from_user.id))
+    return True
+
+
+@router.message(Buy.receipt)
+async def receipt_not_photo(msg: Message):
+    await msg.answer("Iltimos, to'lov chekini <b>rasm</b> ko'rinishida yuboring 📸")
+
+
+# ---------------- admin side ----------------
+
+async def _edit(cb: CallbackQuery, text: str, kb):
+    """Edit an admin card whether it is a photo (receipt) or a plain text message."""
+    try:
+        if cb.message.photo or cb.message.document:
+            await cb.message.edit_caption(caption=text, reply_markup=kb)
+        else:
+            await cb.message.edit_text(text, reply_markup=kb)
+    except Exception as e:
+        logging.warning("Could not edit admin message: %s", e)
+
+
+async def _change(cb: CallbackQuery, bot: Bot, new: str, expected: tuple, user_msg: str):
+    if not is_admin(cb.from_user.id):
+        await cb.answer("Ruxsat yo'q", show_alert=True)
+        return
+    order_id = int(cb.data.split(":")[1])
+    if not db.set_status(order_id, new, expected):
+        await cb.answer("Bu buyurtma allaqachon o'zgartirilgan", show_alert=True)
+        return False
+    o = db.order(order_id)
+    await _edit(cb, order_text(o), admin_kb(order_id, new))
+    try:
+        await bot.send_message(o["user_id"], user_msg.format(id=order_id))
+    except Exception as e:
+        logging.warning("Could not notify user %s: %s", o["user_id"], e)
+    await cb.answer("Saqlandi")
+    return True
+
+
+@router.callback_query(F.data.startswith("ok:"))
+async def approve(cb: CallbackQuery, bot: Bot):
+    ok = await _change(cb, bot, "paid", ("pending",),
+                       "✅ Buyurtma #{id}: to'lovingiz tasdiqlandi. Tez orada akkauntingizga tushadi!")
+    if ok and yp:
+        order_id = int(cb.data.split(":")[1])
+        pack = db.any_pack(db.order(order_id)["pack_id"])
+        if pack and pack["yupay_sku_id"]:
+            start_delivery(bot, order_id)
+
+
+@router.callback_query(F.data.startswith("no:"))
+async def reject(cb: CallbackQuery, bot: Bot):
+    contact = f" @{SUPPORT}" if SUPPORT else ""
+    await _change(cb, bot, "rejected", ("pending",),
+                  "❌ Buyurtma #{id}: to'lov topilmadi. Savol bo'lsa yozing:" + contact)
+
+
+@router.callback_query(F.data.startswith("done:"))
+async def delivered(cb: CallbackQuery, bot: Bot):
+    await _change(cb, bot, "done", ("paid",),
+                  "🎁 Buyurtma #{id} akkauntingizga yuborildi! Xaridingiz uchun rahmat 💎")
+
+
+@router.message(Command("orders"))
+async def admin_orders(msg: Message):
+    if not is_admin(msg.from_user.id):
+        return
+    rows = db.open_orders()
+    if not rows:
+        await msg.answer("Ochiq buyurtmalar yo'q ✅")
+        return
+    for o in rows:
+        await msg.answer(order_text(o), reply_markup=admin_kb(o["id"], o["status"]))
+
+
+@router.message(Command("stats"))
+async def admin_stats(msg: Message):
+    if not is_admin(msg.from_user.id):
+        return
+    now = time.time()
+    lt = time.localtime(now)
+    day_start = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)))
+    month_start = int(time.mktime((lt.tm_year, lt.tm_mon, 1, 0, 0, 0, 0, 0, -1)))
+    d, m, a = db.stats(day_start), db.stats(month_start), db.stats(0)
+    await msg.answer(
+        "📊 <b>Savdo (yetkazilgan buyurtmalar)</b>\n\n"
+        f"Bugun: {d['n']} ta — {som(d['total'])}\n"
+        f"Shu oy: {m['n']} ta — {som(m['total'])}\n"
+        f"Jami: {a['n']} ta — {som(a['total'])}"
+    )
+
+
+@router.message(Command("packs"))
+async def admin_packs(msg: Message):
+    if not is_admin(msg.from_user.id):
+        return
+    lines = [f"<code>{p['id']}</code> · {esc(p['title'])} — {som(p['price'])}" for p in db.packs(None)]
+    for game in db.games():
+        lines.append(f"\n🎮 <b>{esc(game)}</b>")
+        lines += [f"<code>{p['id']}</code> · {esc(p['title'])} — {som(p['price'])}"
+                  for p in db.packs(game)]
+    chunk = "📋 <b>Paketlar</b> (chapdagi raqam — ID):\n"
+    for line in lines:
+        if len(chunk) + len(line) > 3800:
+            await msg.answer(chunk)
+            chunk = ""
+        chunk += "\n" + line
+    await msg.answer(
+        chunk + "\n\n"
+        "Narxni o'zgartirish: <code>/setprice ID NARX</code>\n"
+        "Qo'shish: <code>/addpack ALMAZ NARX</code> yoki <code>/addpack ALMAZ NARX Nomi</code>\n"
+        "O'chirish: <code>/delpack ID</code>"
+    )
+
+
+@router.message(Command("setprice"))
+async def admin_setprice(msg: Message, command: CommandObject):
+    if not is_admin(msg.from_user.id):
+        return
+    try:
+        pack_id, price = (int(x) for x in (command.args or "").split())
+    except ValueError:
+        await msg.answer("Format: <code>/setprice ID NARX</code>, masalan <code>/setprice 1 13000</code>")
+        return
+    ok = db.set_price(pack_id, price)
+    catalog_changed()
+    await msg.answer(f"✅ Narx yangilandi: {som(price)}" if ok else "Bunday paket yo'q")
+
+
+@router.message(Command("addpack"))
+async def admin_addpack(msg: Message, command: CommandObject):
+    if not is_admin(msg.from_user.id):
+        return
+    parts = (command.args or "").split(maxsplit=2)
+    try:
+        diamonds, price = int(parts[0]), int(parts[1])
+    except (IndexError, ValueError):
+        await msg.answer("Format: <code>/addpack ALMAZ NARX [Nomi]</code>, masalan <code>/addpack 210 25000</code>")
+        return
+    title = parts[2] if len(parts) > 2 else f"{diamonds} 💎"
+    pack_id = db.add_pack(title, diamonds, price)
+    catalog_changed()
+    await msg.answer(f"✅ Qo'shildi: <code>{pack_id}</code> · {esc(title)} — {som(price)}")
+
+
+@router.message(Command("delpack"))
+async def admin_delpack(msg: Message, command: CommandObject):
+    if not is_admin(msg.from_user.id):
+        return
+    try:
+        pack_id = int((command.args or "").strip())
+    except ValueError:
+        await msg.answer("Format: <code>/delpack ID</code>")
+        return
+    await msg.answer("🗑 O'chirildi" if db.delete_pack(pack_id) else "Bunday paket yo'q")
+    catalog_changed()
+
+
+@router.message(Command("admin"))
+async def admin_help(msg: Message):
+    if not is_admin(msg.from_user.id):
+        return
+    await msg.answer(
+        "🛠 <b>Admin buyruqlari</b>\n"
+        "(qulayroq: pastdagi «🛠 Admin panel» tugmasi)\n\n"
+        "/orders — ochiq buyurtmalar\n"
+        "/stats — savdo statistikasi\n"
+        "/packs — paketlar va narxlar\n"
+        "/setprice ID NARX — narxni o'zgartirish\n"
+        "/addpack ALMAZ NARX [Nomi] — paket qo'shish\n"
+        "/delpack ID — paketni o'chirish\n\n"
+        "🤖 /yupay — YuPay balansi va avtomatik yetkazish\n"
+        "🎮 /yupay_import [ustama%] — barcha o'yinlarni qo'shish\n"
+        "💰 /topups — kutilayotgan to'ldirishlar\n"
+        "✍️ /addbal USER_ID SUMMA — mijoz balansini tuzatish"
+    )
+
+
+# ---------------- admin panel (buttons) ----------------
+
+PANEL_KB = InlineKeyboardMarkup(inline_keyboard=[
+    [InlineKeyboardButton(text="📋 Ochiq buyurtmalar", callback_data="ap:orders")],
+    [InlineKeyboardButton(text="💰 Kutilayotgan to'ldirishlar", callback_data="ap:topups")],
+    [InlineKeyboardButton(text="📊 Statistika", callback_data="ap:stats")],
+    [InlineKeyboardButton(text="💰 Narxlarni boshqarish", callback_data="ap:prices")],
+    [InlineKeyboardButton(text="➕ Yangi paket", callback_data="ap:add")],
+    [InlineKeyboardButton(text="📢 Hammaga xabar yuborish", callback_data="ap:bc")],
+])
+BACK_ROW = [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="ap:menu")]
+
+
+def stats_text() -> str:
+    lt = time.localtime()
+    day_start = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)))
+    month_start = int(time.mktime((lt.tm_year, lt.tm_mon, 1, 0, 0, 0, 0, 0, -1)))
+    d, m, a = db.stats(day_start), db.stats(month_start), db.stats(0)
+    return (
+        "📊 <b>Savdo (yetkazilgan buyurtmalar)</b>\n\n"
+        f"Bugun: {d['n']} ta — {som(d['total'])}\n"
+        f"Shu oy: {m['n']} ta — {som(m['total'])}\n"
+        f"Jami: {a['n']} ta — {som(a['total'])}\n\n"
+        f"👥 Bot foydalanuvchilari: {db.user_count()} ta\n"
+        f"⏳ Ochiq buyurtmalar: {len(db.open_orders())} ta\n"
+        f"💰 Kutilayotgan to'ldirishlar: {len(db.open_topups())} ta\n"
+        f"👛 Mijozlar balanslari jami: {som(db.total_balances())}"
+    )
+
+
+def prices_kb(game_idx: int | None = None) -> InlineKeyboardMarkup:
+    """Packs of one game (index into db.games(); None = Free Fire). With other games
+    imported, the Free Fire list also offers buttons to open each game's list."""
+    games = db.games()
+    game = games[game_idx] if game_idx is not None and game_idx < len(games) else None
+    rows = [[InlineKeyboardButton(text=f"{p['title']} — {som(p['price'])}"[:60],
+                                  callback_data=f"ap:pk:{p['id']}")] for p in db.packs(game)][:90]
+    if game is None:
+        rows += [[InlineKeyboardButton(text=f"🎮 {g}", callback_data=f"ap:pg:{i}")]
+                 for i, g in enumerate(games)]
+        return InlineKeyboardMarkup(inline_keyboard=rows + [BACK_ROW])
+    return InlineKeyboardMarkup(inline_keyboard=rows + [[InlineKeyboardButton(
+        text="⬅️ Orqaga", callback_data="ap:prices")]])
+
+
+@router.message(F.text == BTN_ADMIN)
+@router.message(Command("panel"))
+async def panel(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id):
+        return
+    await state.clear()
+    await msg.answer("🛠 <b>Admin panel</b>", reply_markup=PANEL_KB)
+
+
+@router.callback_query(F.data.startswith("ap:"))
+async def panel_cb(cb: CallbackQuery, state: FSMContext):
+    if not is_admin(cb.from_user.id):
+        await cb.answer("Ruxsat yo'q", show_alert=True)
+        return
+    parts = cb.data.split(":")
+    action = parts[1]
+    if action == "menu":
+        await state.clear()
+        await cb.message.edit_text("🛠 <b>Admin panel</b>", reply_markup=PANEL_KB)
+    elif action == "topups":
+        rows = db.open_topups()
+        if not rows:
+            await cb.answer("Kutilayotgan to'ldirishlar yo'q ✅", show_alert=True)
+            return
+        for t in rows:
+            await cb.message.answer(topup_admin_text(t), reply_markup=topup_kb(t["id"]))
+    elif action == "stats":
+        await cb.message.edit_text(stats_text(), reply_markup=InlineKeyboardMarkup(inline_keyboard=[BACK_ROW]))
+    elif action == "orders":
+        rows = db.open_orders()
+        if not rows:
+            await cb.answer("Ochiq buyurtmalar yo'q ✅", show_alert=True)
+            return
+        for o in rows:
+            await cb.message.answer(order_text(o), reply_markup=admin_kb(o["id"], o["status"]))
+    elif action == "prices":
+        await state.clear()
+        await cb.message.edit_text("💰 Qaysi paketni o'zgartirasiz?", reply_markup=prices_kb())
+    elif action == "pg":
+        games = db.games()
+        i = int(parts[2])
+        name = games[i] if i < len(games) else "?"
+        await cb.message.edit_text(f"🎮 <b>{esc(name)}</b> — qaysi paket?", reply_markup=prices_kb(i))
+    elif action == "pk":
+        p = db.pack(int(parts[2]))
+        if not p:
+            await cb.answer("Paket topilmadi", show_alert=True)
+            return
+        await cb.message.edit_text(
+            f"📦 <b>{esc(p['title'])}</b>\n💰 Narx: {som(p['price'])}",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="✏️ Narxni o'zgartirish", callback_data=f"ap:ep:{p['id']}")],
+                [InlineKeyboardButton(text="🗑 O'chirish", callback_data=f"ap:dp:{p['id']}")],
+                [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="ap:prices")],
+            ]),
+        )
+    elif action == "ep":
+        await state.set_state(Admin.price)
+        await state.update_data(pack_id=int(parts[2]))
+        await cb.message.answer("Yangi narxni so'mda yozing (faqat raqam), masalan: <code>13000</code>",
+                                reply_markup=CANCEL_KB)
+    elif action == "dp":
+        await cb.message.edit_text(
+            "Rostdan o'chirilsinmi?",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="🗑 Ha, o'chir", callback_data=f"ap:dy:{parts[2]}"),
+                InlineKeyboardButton(text="⬅️ Yo'q", callback_data=f"ap:pk:{parts[2]}"),
+            ]]),
+        )
+    elif action == "dy":
+        db.delete_pack(int(parts[2]))
+        catalog_changed()
+        await cb.message.edit_text("🗑 O'chirildi. Qaysi paketni o'zgartirasiz?", reply_markup=prices_kb())
+    elif action == "add":
+        await state.set_state(Admin.new_title)
+        await cb.message.answer("Yangi paket nomini yozing, masalan: <code>210 💎</code>",
+                                reply_markup=CANCEL_KB)
+    elif action == "bc":
+        await state.set_state(Admin.broadcast)
+        await cb.message.answer(
+            f"📢 Xabarni yuboring (matn, rasm yoki video). U {db.user_count()} ta foydalanuvchiga boradi.",
+            reply_markup=CANCEL_KB)
+    await cb.answer()
+
+
+def _parse_price(text) -> int | None:
+    t = (text or "").replace(" ", "").replace("so'm", "").replace("som", "")
+    return int(t) if t.isdigit() and int(t) > 0 else None
+
+
+@router.message(Admin.price)
+async def admin_price(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id):
+        return
+    price = _parse_price(msg.text)
+    if price is None:
+        await msg.answer("Faqat raqam yozing, masalan: <code>13000</code>")
+        return
+    data = await state.get_data()
+    await state.clear()
+    ok = db.set_price(data["pack_id"], price)
+    catalog_changed()
+    await msg.answer(f"✅ Narx yangilandi: {som(price)}" if ok else "Paket topilmadi",
+                     reply_markup=main_kb(msg.from_user.id))
+    await msg.answer("💰 Qaysi paketni o'zgartirasiz?", reply_markup=prices_kb())
+
+
+@router.message(Admin.new_title)
+async def admin_new_title(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id):
+        return
+    title = (msg.text or "").strip()
+    if not title:
+        await msg.answer("Nomini matn ko'rinishida yozing")
+        return
+    await state.update_data(title=title)
+    await state.set_state(Admin.new_price)
+    await msg.answer("Narxini so'mda yozing, masalan: <code>25000</code>")
+
+
+@router.message(Admin.new_price)
+async def admin_new_price(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id):
+        return
+    price = _parse_price(msg.text)
+    if price is None:
+        await msg.answer("Faqat raqam yozing, masalan: <code>25000</code>")
+        return
+    data = await state.get_data()
+    await state.clear()
+    title = data["title"]
+    digits = "".join(ch for ch in title.split()[0] if ch.isdigit()) if title.split() else ""
+    db.add_pack(title, int(digits) if digits else 0, price)
+    catalog_changed()
+    await msg.answer(f"✅ Qo'shildi: {esc(title)} — {som(price)}", reply_markup=main_kb(msg.from_user.id))
+
+
+@router.message(Admin.broadcast)
+async def admin_broadcast(msg: Message, state: FSMContext, bot: Bot):
+    if not is_admin(msg.from_user.id):
+        return
+    await state.clear()
+    ids = db.user_ids()
+    await msg.answer(f"📤 Yuborilmoqda... ({len(ids)} ta)", reply_markup=main_kb(msg.from_user.id))
+    sent = failed = 0
+    for uid in ids:
+        try:
+            await bot.copy_message(uid, msg.chat.id, msg.message_id)
+            sent += 1
+        except Exception:
+            failed += 1
+        await asyncio.sleep(0.05)  # stay under Telegram's rate limit
+    await msg.answer(f"✅ Yuborildi: {sent} ta\n❌ Yetmadi: {failed} ta (botni bloklaganlar)")
+
+
+# ---------------- balance & top-ups ----------------
+
+def _parse_amount(text) -> int | None:
+    t = (text or "").lower().replace(" ", "").replace("so'm", "").replace("som", "").replace("sum", "")
+    t = t.replace("k", "000") if t.endswith("k") and t[:-1].isdigit() else t
+    return int(t) if t.isdigit() else None
+
+
+def balance_text(user_id: int) -> str:
+    lines = [f"👛 <b>Balansingiz: {som(db.balance(user_id))}</b>\n",
+             "Balansni to'ldirib, keyin istalgan paketni bir bosishda sotib olasiz — "
+             "chek kutilmaydi, almaz darhol yuboriladi ⚡"]
+    tops = db.user_topups(user_id, 3)
+    if tops:
+        lines.append("\n<b>Oxirgi to'ldirishlar:</b>")
+        lines += [f"#{t['id']} · {som(t['amount'])} · {TOPUP_LABELS.get(t['status'], t['status'])}"
+                  for t in tops]
+    return "\n".join(lines)
+
+
+BAL_KB = InlineKeyboardMarkup(inline_keyboard=[
+    [InlineKeyboardButton(text="➕ Hisobni to'ldirish", callback_data="bal:top")],
+    [InlineKeyboardButton(text="📜 Hisob tarixi", callback_data="bal:hist")],
+])
+AMOUNTS = [20000, 50000, 100000, 200000, 500000]
+
+
+@router.message(F.text == BTN_BALANCE)
+@router.message(Command("balance"))
+async def balance_menu(msg: Message, state: FSMContext):
+    await state.clear()
+    db.touch_user(msg.from_user.id, msg.from_user.username)
+    await msg.answer(balance_text(msg.from_user.id), reply_markup=BAL_KB)
+
+
+@router.callback_query(F.data == "bal:hist")
+async def balance_history(cb: CallbackQuery):
+    kinds = {"topup": "➕ To'ldirish", "order": "🛒 Xarid", "refund": "↩️ Qaytarildi",
+             "admin": "✍️ Tuzatish"}
+    rows = db.user_ledger(cb.from_user.id, 10)
+    if not rows:
+        await cb.answer("Hali harakatlar yo'q", show_alert=True)
+        return
+    text = "📜 <b>Hisob tarixi</b> (oxirgi 10 ta)\n\n" + "\n".join(
+        f"{kinds.get(r['kind'], r['kind'])}"
+        + (f" #{r['ref']}" if r["ref"] else "")
+        + f": <b>{'+' if r['amount'] > 0 else ''}{som(r['amount'])}</b>"
+        + f" · {time.strftime('%d.%m %H:%M', time.localtime(r['created_at']))}"
+        for r in rows)
+    await cb.message.answer(text + f"\n\n👛 Balans: <b>{som(db.balance(cb.from_user.id))}</b>")
+    await cb.answer()
+
+
+@router.callback_query(F.data == "bal:top")
+async def topup_start(cb: CallbackQuery, state: FSMContext):
+    await state.set_state(Topup.amount)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=som(a), callback_data=f"bal:amt:{a}") for a in AMOUNTS[:3]],
+        [InlineKeyboardButton(text=som(a), callback_data=f"bal:amt:{a}") for a in AMOUNTS[3:]],
+    ])
+    await cb.message.answer(
+        f"Qancha so'm to'ldirasiz? Tugmani tanlang yoki summani yozing "
+        f"(kamida {som(MIN_TOPUP)}):", reply_markup=kb)
+    await cb.message.answer("Masalan: <code>75000</code>", reply_markup=CANCEL_KB)
+    await cb.answer()
+
+
+async def ask_topup_receipt(msg: Message, state: FSMContext, amount: int):
+    if amount < MIN_TOPUP or amount > 50_000_000:
+        await state.set_state(Topup.amount)
+        await msg.answer(f"Summa kamida {som(MIN_TOPUP)} bo'lishi kerak. Qaytadan yozing:",
+                         reply_markup=CANCEL_KB)
+        return
+    await state.set_state(Topup.receipt)
+    await state.update_data(topup_amount=amount)
+    pay_amount = await reserve_payment(msg.chat, state, "topup", amount, {})
+    if pay_amount:
+        await msg.answer(
+            f"➕ <b>Hisobni to'ldirish</b>\n\n{card_text()}" + auto_pay_text(pay_amount)
+            + f"\n\nBalansingizga o'tkazgan summangiz to'liq ({som(pay_amount)}) tushadi.",
+            reply_markup=CANCEL_KB)
+        return
+    await msg.answer(
+        f"➕ <b>Hisobni to'ldirish: {som(amount)}</b>\n\n{card_text()}\n\n"
+        f"Aynan <b>{som(amount)}</b> o'tkazing va <b>chek rasmini</b> shu yerga yuboring 📸\n"
+        "Tekshirilgach summa balansingizga tushadi.", reply_markup=CANCEL_KB)
+
+
+@router.callback_query(F.data.startswith("bal:amt:"))
+async def topup_amount_btn(cb: CallbackQuery, state: FSMContext):
+    await cb.answer()
+    await ask_topup_receipt(cb.message, state, int(cb.data.split(":")[2]))
+
+
+@router.message(Topup.amount)
+async def topup_amount_text(msg: Message, state: FSMContext):
+    amount = _parse_amount(msg.text)
+    if amount is None:
+        await msg.answer("Faqat raqam yozing, masalan: <code>50000</code>")
+        return
+    await ask_topup_receipt(msg, state, amount)
+
+
+def topup_admin_text(t) -> str:
+    who = f"@{esc(t['username'])}" if t["username"] else f"id {t['user_id']}"
+    return (f"💰 <b>Hisob to'ldirish #{t['id']}</b>\n👤 {who} (<code>{t['user_id']}</code>)\n"
+            f"💵 Summa: <b>{som(t['amount'])}</b>\n"
+            f"📌 Holat: {TOPUP_LABELS.get(t['status'], t['status'])}\n"
+            f"👛 Joriy balans: {som(db.balance(t['user_id']))}")
+
+
+def topup_kb(topup_id: int):
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Pul keldi", callback_data=f"tu:ok:{topup_id}"),
+        InlineKeyboardButton(text="❌ Rad etish", callback_data=f"tu:no:{topup_id}"),
+    ]])
+
+
+@router.message(Topup.receipt, F.photo | F.document)
+async def topup_receipt(msg: Message, state: FSMContext, bot: Bot):
+    data = await state.get_data()
+    amount = data.get("topup_amount")
+    if not amount:
+        await state.clear()
+        await msg.answer("Qaytadan boshlang.", reply_markup=main_kb(msg.from_user.id))
+        return
+    if await already_settled(msg, state, data):
+        return
+    is_photo = bool(msg.photo)
+    file_id = msg.photo[-1].file_id if is_photo else msg.document.file_id
+    tid = db.create_topup(msg.from_user.id, msg.from_user.username, amount, file_id)
+    if data.get("payment_id"):
+        db.link_payment(data["payment_id"], tid)
+    await state.clear()
+    await msg.answer(f"✅ So'rov <b>#{tid}</b> qabul qilindi. To'lov tekshirilgach "
+                     f"{som(amount)} balansingizga tushadi.", reply_markup=main_kb(msg.from_user.id))
+    t = db.topup(tid)
+    for admin in ADMIN_IDS:
+        try:
+            send = bot.send_photo if is_photo else bot.send_document
+            await send(admin, file_id, caption=topup_admin_text(t), reply_markup=topup_kb(tid))
+        except Exception as e:
+            logging.warning("Could not notify admin %s: %s", admin, e)
+
+
+@router.message(Topup.receipt)
+async def topup_receipt_not_photo(msg: Message):
+    await msg.answer("Iltimos, to'lov chekini <b>rasm</b> ko'rinishida yuboring 📸")
+
+
+@router.callback_query(F.data.startswith("tu:"))
+async def topup_decide(cb: CallbackQuery, bot: Bot):
+    if not is_admin(cb.from_user.id):
+        await cb.answer("Ruxsat yo'q", show_alert=True)
+        return
+    _, action, tid = cb.data.split(":")
+    tid = int(tid)
+    ok = db.approve_topup(tid) if action == "ok" else db.reject_topup(tid)
+    if not ok:
+        await cb.answer("Bu so'rov allaqachon ko'rib chiqilgan", show_alert=True)
+        return
+    t = db.topup(tid)
+    await _edit(cb, topup_admin_text(t), None)
+    if action == "ok":
+        text = (f"✅ Balansingizga <b>{som(t['amount'])}</b> tushdi!\n"
+                f"👛 Balans: <b>{som(db.balance(t['user_id']))}</b>\n\n"
+                "Endi paketni tanlab, balansdan bir bosishda to'lashingiz mumkin 💎")
+    else:
+        contact = f" @{SUPPORT}" if SUPPORT else ""
+        text = f"❌ To'ldirish #{tid}: to'lov topilmadi. Savol bo'lsa yozing:{contact}"
+    try:
+        await bot.send_message(t["user_id"], text, reply_markup=main_kb(t["user_id"]))
+    except Exception as e:
+        logging.warning("Could not notify user %s: %s", t["user_id"], e)
+    await cb.answer("Saqlandi")
+
+
+@router.callback_query(F.data.startswith("rf:"))
+async def refund_cb(cb: CallbackQuery, bot: Bot):
+    if not is_admin(cb.from_user.id):
+        await cb.answer("Ruxsat yo'q", show_alert=True)
+        return
+    order_id = int(cb.data.split(":")[1])
+    o = db.order(order_id)
+    if not o or o["paid_with"] != "balance" or not db.refund_order(order_id):
+        await cb.answer("Qaytarib bo'lmaydi (holati o'zgargan)", show_alert=True)
+        return
+    o = db.order(order_id)
+    await _edit(cb, order_text(o), None)
+    try:
+        await bot.send_message(o["user_id"], (
+            f"↩️ Buyurtma #{order_id} bekor qilindi, {som(o['price'])} balansingizga qaytarildi.\n"
+            f"👛 Balans: {som(db.balance(o['user_id']))}"), reply_markup=main_kb(o["user_id"]))
+    except Exception as e:
+        logging.warning("Could not notify user %s: %s", o["user_id"], e)
+    await cb.answer("Balansga qaytarildi")
+
+
+@router.message(Command("addbal"))
+async def admin_addbal(msg: Message, command: CommandObject, bot: Bot):
+    if not is_admin(msg.from_user.id):
+        return
+    try:
+        uid, amount = (int(x) for x in (command.args or "").split())
+    except ValueError:
+        await msg.answer("Format: <code>/addbal USER_ID SUMMA</code> (ayirish uchun minus: -5000)")
+        return
+    bal = db.ledger_add(uid, amount, "admin")
+    await msg.answer(f"✅ {uid}: {'+' if amount > 0 else ''}{som(amount)}. Yangi balans: {som(bal)}")
+    try:
+        await bot.send_message(uid, f"👛 Balansingiz o'zgardi: {'+' if amount > 0 else ''}{som(amount)}. "
+                                    f"Joriy balans: <b>{som(bal)}</b>")
+    except Exception:
+        pass
+
+
+@router.message(Command("topups"))
+async def admin_topups(msg: Message):
+    if not is_admin(msg.from_user.id):
+        return
+    rows = db.open_topups()
+    if not rows:
+        await msg.answer("Kutilayotgan to'ldirishlar yo'q ✅")
+        return
+    for t in rows:
+        await msg.answer(topup_admin_text(t), reply_markup=topup_kb(t["id"]))
+
+
+# ---------------- YuPay auto-delivery ----------------
+
+_running: set[int] = set()
+
+
+async def notify_admins(bot: Bot, text: str, order_id: int | None = None):
+    kb = None
+    if order_id is not None:
+        rows = [[
+            InlineKeyboardButton(text="🔁 Qayta urinish", callback_data=f"yp:go:{order_id}"),
+            InlineKeyboardButton(text="🎁 Qo'lda yuborildi", callback_data=f"done:{order_id}"),
+        ]]
+        o = db.order(order_id)
+        if o and o["paid_with"] == "balance" and o["status"] == "paid":
+            rows.append([InlineKeyboardButton(text="↩️ Balansga qaytarish", callback_data=f"rf:{order_id}")])
+        kb = InlineKeyboardMarkup(inline_keyboard=rows)
+    for admin in ADMIN_IDS:
+        try:
+            await bot.send_message(admin, text, reply_markup=kb)
+        except Exception as e:
+            logging.warning("Could not notify admin %s: %s", admin, e)
+
+
+def start_delivery(bot: Bot, order_id: int):
+    if order_id in _running:
+        return
+    _running.add(order_id)
+    task = asyncio.create_task(_deliver(bot, order_id))
+    task.add_done_callback(lambda _: _running.discard(order_id))
+
+
+def _moid(order_id: int, attempt: int) -> str:
+    return f"rk-{order_id}-{attempt}"
+
+
+async def _deliver(bot: Bot, order_id: int):
+    """Place the order on YuPay (unless already placed) and poll until it ends."""
+    try:
+        o = db.order(order_id)
+        pack = db.any_pack(o["pack_id"])
+        if not (pack and pack["yupay_sku_id"] and pack["yupay_field"]):
+            await notify_admins(bot, f"⚠️ #{order_id}: paket YuPay'ga bog'lanmagan. "
+                                     "/yupay_sync qiling yoki qo'lda yuboring.")
+            return
+        attempt = o["yupay_attempt"] or 1
+        if o["yupay_state"] == "failed":
+            attempt += 1  # a failed YuPay order is final; retry under a new id
+        moid = _moid(order_id, attempt)
+        if o["yupay_state"] != "sent":
+            db.set_yupay(order_id, "sending", attempt)
+            try:
+                data = (json.loads(o["extra"]) if o["extra"]
+                        else {pack["yupay_field"]: o["ff_id"]})
+                await yp.place_order(moid, pack["yupay_sku_id"], pack["yupay_price"], data)
+            except YupayError as e:
+                body = e.body if isinstance(e.body, dict) else {}
+                if e.code == "order_id_reused":
+                    # Placed earlier under this id (e.g. a lost response): just follow it.
+                    db.set_yupay(order_id, "sent")
+                elif e.code == "insufficient_deposit":
+                    db.set_yupay(order_id, "nofunds")
+                    await notify_admins(bot, (
+                        f"⚠️ #{order_id}: YuPay balansi yetarli emas.\n"
+                        f"Balans: ${body.get('balance_usd', '?')}, kerak: "
+                        f"${body.get('required_usd', '?')}.\n"
+                        "Balansni to'ldirib, «Qayta urinish»ni bosing."), order_id)
+                elif e.code == "price_changed":
+                    db.set_yupay(order_id, "error")
+                    await notify_admins(bot, (
+                        f"⚠️ #{order_id}: YuPay narxi o'zgardi. /yupay_sync qilib, "
+                        "keyin «Qayta urinish»ni bosing."), order_id)
+                elif e.code == "item_unavailable":
+                    db.set_yupay(order_id, "error")
+                    await notify_admins(bot, (
+                        f"⚠️ #{order_id}: YuPay'da bu paket hozir yo'q "
+                        f"({body.get('reason', '')}). Qo'lda yuboring."), order_id)
+                else:
+                    db.set_yupay(order_id, "error")
+                    await notify_admins(bot, f"⚠️ #{order_id}: YuPay xatosi: {esc(e)}", order_id)
+                if e.code != "order_id_reused":
+                    return
+            except Exception as e:  # network: the order may or may not exist
+                db.set_yupay(order_id, "error")
+                await notify_admins(bot, (
+                    f"⚠️ #{order_id}: YuPay'ga ulanib bo'lmadi ({esc(type(e).__name__)}). "
+                    "«Qayta urinish» xavfsiz: bir buyurtma ikki marta to'lanmaydi."), order_id)
+                return
+            else:
+                db.set_yupay(order_id, "sent")
+
+        delayed_told = False
+        deadline = time.time() + YUPAY_POLL_MINUTES * 60
+        while time.time() < deadline:
+            await asyncio.sleep(YUPAY_POLL_SECONDS)
+            try:
+                st = await yp.get_order(moid)
+            except YupayError as e:
+                if e.code == "order_not_found":
+                    db.set_yupay(order_id, "error")
+                    await notify_admins(bot, f"⚠️ #{order_id}: YuPay buyurtmani topmadi.", order_id)
+                    return
+                logging.warning("YuPay poll #%s: %s", order_id, e)
+                continue
+            except Exception as e:
+                logging.warning("YuPay poll #%s: %s", order_id, e)
+                continue
+            status = st.get("status")
+            reason = st.get("failure_reason")
+            if status == "delivered":
+                db.set_yupay(order_id, "delivered")
+                if db.set_status(order_id, "done", ("paid",)):
+                    try:
+                        await bot.send_message(o["user_id"], (
+                            f"🎁 Buyurtma #{order_id} ({esc(o['pack_title'])}) akkauntingizga "
+                            "yuborildi! Xaridingiz uchun rahmat 💎"))
+                    except Exception as e:
+                        logging.warning("Could not notify user %s: %s", o["user_id"], e)
+                await notify_admins(bot, (
+                    f"✅ #{order_id}: YuPay yetkazdi ({esc(o['pack_title'])}, "
+                    f"${st.get('price_usd', '?')})."))
+                return
+            if status == "failed":
+                db.set_yupay(order_id, "failed")
+                refunded = st.get("refunded_usd", "0.00")
+                await notify_admins(bot, (
+                    f"❌ #{order_id}: YuPay yetkaza olmadi ({esc(reason)}). "
+                    f"Qaytarilgan: ${refunded}.\n"
+                    "Qayta urining yoki qo'lda yuboring."), order_id)
+                return
+            if reason == "fulfillment_delayed" and not delayed_told:
+                delayed_told = True
+                await notify_admins(bot, f"⏳ #{order_id}: YuPay yetkazishni kechiktiryapti, kutyapman.")
+        await notify_admins(bot, (
+            f"⏳ #{order_id}: {YUPAY_POLL_MINUTES} daqiqada yetkazilmadi. "
+            "«Qayta urinish» holatni qayta tekshiradi (qayta to'lamaydi)."), order_id)
+    except Exception:
+        logging.exception("YuPay delivery #%s crashed", order_id)
+        await notify_admins(bot, f"⚠️ #{order_id}: YuPay jarayonida kutilmagan xato.", order_id)
+
+
+@router.callback_query(F.data.startswith("yp:go:"))
+async def yp_go(cb: CallbackQuery, bot: Bot):
+    if not is_admin(cb.from_user.id):
+        await cb.answer("Ruxsat yo'q", show_alert=True)
+        return
+    if not yp:
+        await cb.answer("YUPAY_KEY sozlanmagan", show_alert=True)
+        return
+    order_id = int(cb.data.split(":")[2])
+    o = db.order(order_id)
+    if not o or o["status"] != "paid":
+        await cb.answer("Buyurtma 'to'lov tasdiqlangan' holatida emas", show_alert=True)
+        return
+    if order_id in _running:
+        await cb.answer("Allaqachon jarayonda", show_alert=True)
+        return
+    start_delivery(bot, order_id)
+    await cb.answer("YuPay'ga yuborildi / tekshirilmoqda")
+
+
+async def _yupay_brand():
+    cat = await yp.catalog()
+    return pick_brand(cat, YUPAY_BRAND), cat
+
+
+@router.message(Command("yupay"))
+async def yupay_info(msg: Message):
+    if not is_admin(msg.from_user.id):
+        return
+    if not yp:
+        await msg.answer("YuPay ulanmagan: .env faylida YUPAY_KEY yo'q.")
+        return
+    try:
+        me = await yp.me()
+    except Exception as e:
+        await msg.answer(f"❌ YuPay'ga ulanib bo'lmadi: {esc(e)}")
+        return
+    linked = sum(1 for p in db.packs() if p["yupay_sku_id"])
+    await msg.answer(
+        f"🤖 <b>YuPay</b>\n"
+        f"Hisob: {esc(me.get('title'))} ({esc(me.get('status'))})\n"
+        f"💵 Balans: <b>${esc(me.get('balance_usd'))}</b>\n"
+        f"🔗 Bog'langan paketlar: {linked} / {len(db.packs())}\n\n"
+        "/yupay_sync — paketlarni YuPay bilan bog'lash va narxlarni yangilash\n"
+        "/yupay_import [ustama%] — YuPay'dagi BARCHA o'yinlarni do'konga qo'shish\n"
+        "/yupay_skus — YuPay paketlari ro'yxati\n"
+        "/yupay_link PAKET_ID SKU_KOD — qo'lda bog'lash"
+    )
+
+
+@router.message(Command("yupay_sync"))
+async def yupay_sync(msg: Message):
+    if not is_admin(msg.from_user.id) or not yp:
+        return
+    try:
+        brand, _ = await _yupay_brand()
+    except Exception as e:
+        await msg.answer(f"❌ Katalogni olib bo'lmadi: {esc(e)}")
+        return
+    if not brand:
+        await msg.answer("❌ YuPay katalogida Free Fire topilmadi. .env ga YUPAY_BRAND=slug yozing.")
+        return
+    by_key = {}
+    for prod, sku in fixed_skus(brand):
+        k = match_key(sku["name"])
+        if k and k not in by_key:
+            by_key[k] = (prod, sku)
+    lines, missing = [], []
+    for p in db.packs(None):  # Free Fire packs; other games come from /yupay_import
+        k = f"dia{p['diamonds']}" if p["diamonds"] else match_key(p["title"])
+        hit = by_key.get(k)
+        if not hit:
+            missing.append(f"• <code>{p['id']}</code> {esc(p['title'])}")
+            continue
+        prod, sku = hit
+        field = player_field(prod)
+        if not field:
+            missing.append(f"• <code>{p['id']}</code> {esc(p['title'])} (o'yinchi maydoni aniqlanmadi)")
+            continue
+        db.link_pack(p["id"], sku["sku_id"], sku["price_usd"], brand["slug"], field, sku["name"])
+        lines.append(f"✅ {esc(p['title'])} → {esc(sku['name'])} — ${sku['price_usd']}")
+    text = f"🔗 <b>YuPay: {esc(brand['name'])}</b> (<code>{esc(brand['slug'])}</code>)\n\n" + "\n".join(lines)
+    if missing:
+        text += "\n\n⚠️ Bog'lanmadi (qo'lda yuboriladi yoki /yupay_link):\n" + "\n".join(missing)
+    await msg.answer(text)
+
+
+def auto_price(cost_usd, markup_pct: float) -> int:
+    """Our price in so'm: cost x rate x (1 + markup), rounded up to 500, at least 1 000."""
+    return max(1000, math.ceil(float(cost_usd) * USD_RATE * (1 + markup_pct / 100) / 500) * 500)
+
+
+@router.message(Command("yupay_import"))
+async def yupay_import(msg: Message, command: CommandObject):
+    """Add every other game in the YuPay catalog as packs with auto prices.
+
+    /yupay_import            new packs at MARKUP_PCT; existing ones keep your prices
+    /yupay_import 20         new packs at 20 %
+    /yupay_import 20 qayta   every imported pack repriced at 20 %
+    """
+    if not is_admin(msg.from_user.id) or not yp:
+        return
+    args = (command.args or "").split()
+    try:
+        markup = float(args[0].rstrip("%")) if args else MARKUP_PCT
+    except ValueError:
+        await msg.answer("Format: <code>/yupay_import [USTAMA_%] [qayta]</code>, "
+                         "masalan <code>/yupay_import 15</code>")
+        return
+    reprice = len(args) > 1 and args[1].lower() in ("qayta", "re", "all", "hammasi")
+    try:
+        ff, cat = await _yupay_brand()
+    except Exception as e:
+        await msg.answer(f"❌ Katalogni olib bo'lmadi: {esc(e)}")
+        return
+    counts, seen = {}, set()
+    if ff:
+        if brand_image(ff):
+            db.set_game_image(None, brand_image(ff))
+        if brand_hero(ff):
+            db.set_game_hero(None, brand_hero(ff))
+        for _, s in fixed_skus(ff):  # pictures for the Free Fire packs linked by /yupay_sync
+            if sku_image(s):
+                db.set_sku_image(s["sku_id"], sku_image(s))
+    pictured = set()
+    with db.batch():  # one transaction: thousands of packs in seconds, not minutes
+        for brand, prod, sku in other_game_skus(cat, ff["slug"] if ff else ""):
+            fields = game_fields(prod)
+            game = brand["name"]
+            # The Mini App groups a game's packs into tabs by product ("UC", "Packs", ...).
+            product = (prod.get("name") or "")[:24] if len(brand.get("products", [])) > 1 else ""
+            res = db.import_sku(sku["sku_id"], sku["name"][:80], auto_price(sku["price_usd"], markup),
+                                sku["price_usd"], brand["slug"], game,
+                                json.dumps(fields, ensure_ascii=False), fields[0][0],
+                                sku["name"], reprice, product)
+            seen.add(sku["sku_id"])
+            if sku_image(sku):
+                db.set_sku_image(sku["sku_id"], sku_image(sku))
+            c = counts.setdefault(game, {"new": 0, "repriced": 0, "kept": 0})
+            c[res] += 1
+        for brand in cat.get("brands", []):  # game pictures: once per game
+            if brand["name"] in counts and brand["name"] not in pictured:
+                pictured.add(brand["name"])
+                if brand_image(brand):
+                    db.set_game_image(brand["name"], brand_image(brand))
+                if brand_hero(brand):
+                    db.set_game_hero(brand["name"], brand_hero(brand))
+    hidden = db.hide_missing_imports(seen)
+    catalog_changed()
+    if not counts:
+        await msg.answer("YuPay katalogida boshqa o'yin topilmadi.")
+        return
+    pics = db.game_images()
+    lines = [f"🎮 {esc(g)}: {c['new'] + c['repriced'] + c['kept']} ta" + (" 🖼" if pics.get(g) else "")
+             + (f" (yangi: {c['new']})" if c["new"] else "") for g, c in counts.items()]
+    await msg.answer(
+        "✅ <b>O'yinlar ulandi</b>\n\n" + "\n".join(lines)
+        + (f"\n\n🙈 Katalogdan yo'qolgan {hidden} ta paket yashirildi." if hidden else "")
+        + f"\n\n💰 Narx: tannarx × {som(int(USD_RATE))[:-5]} × {1 + markup / 100:.2f}, "
+          "500 ga yaxlitlangan."
+        + ("\n♻️ Hamma import qilingan paketlar qayta narxlandi." if reprice
+           else "\nMavjud paketlarning narxi o'zgarmadi (qayta narxlash: "
+                f"<code>/yupay_import {markup:g} qayta</code>).")
+        + "\n\nNarxlar: 🛠 Admin panel → 💰 Narxlarni boshqarish. "
+          "Mijozlar do'konni qayta ochganda yangi o'yinlarni ko'radi.")
+
+
+@router.message(Command("katalog"))
+async def catalog_cmd(msg: Message):
+    if not is_admin(msg.from_user.id):
+        return
+    status = await publish_catalog(force=True)
+    live = time.strftime("%H:%M", time.localtime(CATALOG["v"])) if CATALOG["v"] else "—"
+    await msg.answer(f"🗂 Katalog: <b>{esc(status)}</b>\nSaytdagi versiya: {live}\n"
+                     "Mijozlar do'konni qayta ochganda barcha o'yinlar bitta ilovada ko'rinadi."
+                     + (f"\n⚠️ {esc(CATALOG['error'])}" if CATALOG["error"] else ""))
+
+
+@router.message(Command("yupay_keys"))
+async def yupay_keys(msg: Message):
+    """Show how the YuPay catalog describes one brand (to find where pictures are)."""
+    if not is_admin(msg.from_user.id) or not yp:
+        return
+    try:
+        cat = await yp.catalog()
+    except Exception as e:
+        await msg.answer(f"❌ {esc(e)}")
+        return
+    b = next(iter(cat.get("brands") or []), {})
+    prod = next(iter(b.get("products") or []), {})
+    sku = next(iter(prod.get("skus") or []), {})
+    short = lambda d: {k: (v if not isinstance(v, (list, dict)) else type(v).__name__)
+                       for k, v in d.items()}
+    text = json.dumps({"brand": short(b), "product": short(prod), "sku": short(sku)},
+                      ensure_ascii=False, indent=1)
+    await msg.answer(f"<pre>{esc(text[:3800])}</pre>")
+
+
+@router.message(Command("rasm"))
+async def set_picture(msg: Message, command: CommandObject):
+    """/rasm O'yin nomi | https://...png  — set or replace a game's picture."""
+    if not is_admin(msg.from_user.id):
+        return
+    try:
+        name, url = [x.strip() for x in (command.args or "").rsplit("|", 1)]
+    except ValueError:
+        name, url = "", ""
+    games = db.games()
+    target = None if name.lower() in ("free fire", "ff") else next(
+        (g for g in games if g.lower() == name.lower()), "")
+    if not url.startswith("https://") or target == "":
+        await msg.answer("Format: <code>/rasm O'yin nomi | https://rasm-manzili.png</code>\n"
+                         "O'yinlar: Free Fire, " + ", ".join(esc(g) for g in games))
+        return
+    db.set_game_image(target, url[:300])
+    await msg.answer("✅ Rasm qo'yildi. Mijozlar do'konni qayta ochganda ko'radi.")
+
+
+@router.message(Command("yupay_skus"))
+async def yupay_skus(msg: Message):
+    if not is_admin(msg.from_user.id) or not yp:
+        return
+    try:
+        brand, _ = await _yupay_brand()
+    except Exception as e:
+        await msg.answer(f"❌ Katalogni olib bo'lmadi: {esc(e)}")
+        return
+    if not brand:
+        await msg.answer("Free Fire topilmadi.")
+        return
+    rows = [f"<code>{esc(s['sku_code'])}</code> · {esc(s['name'])} — ${s['price_usd']}"
+            for _, s in fixed_skus(brand)]
+    await msg.answer(f"<b>{esc(brand['name'])}</b>\n\n" + "\n".join(rows)
+                     + "\n\nBog'lash: <code>/yupay_link PAKET_ID SKU_KOD</code>")
+
+
+@router.message(Command("yupay_link"))
+async def yupay_link(msg: Message, command: CommandObject):
+    if not is_admin(msg.from_user.id) or not yp:
+        return
+    try:
+        pack_id, code = (command.args or "").split()
+        pack_id = int(pack_id)
+    except ValueError:
+        await msg.answer("Format: <code>/yupay_link PAKET_ID SKU_KOD</code> (kodlar: /yupay_skus)")
+        return
+    brand, _ = await _yupay_brand()
+    hit = next(((p, s) for p, s in fixed_skus(brand or {}) if s["sku_code"] == code), None)
+    if not hit or not db.any_pack(pack_id):
+        await msg.answer("Paket yoki SKU topilmadi.")
+        return
+    prod, sku = hit
+    field = player_field(prod)
+    if not field:
+        await msg.answer("Bu mahsulotda o'yinchi ID maydoni aniqlanmadi.")
+        return
+    db.link_pack(pack_id, sku["sku_id"], sku["price_usd"], brand["slug"], field, sku["name"])
+    await msg.answer(f"✅ Bog'landi: {esc(sku['name'])} — ${sku['price_usd']}")
+
+
+# ---------------- automatic card payments (bank SMS) ----------------
+
+async def _to_admins(bot: Bot, text: str, kb=None):
+    for admin in ADMIN_IDS:
+        try:
+            await bot.send_message(admin, text, reply_markup=kb)
+        except Exception as e:
+            logging.warning("Could not notify admin %s: %s", admin, e)
+
+
+async def _end_checkout(bot: Bot, user_id: int, pid: int):
+    """Leave the 'send the receipt' step if the customer is still on this payment."""
+    if DP is None:
+        return
+    try:
+        ctx = DP.fsm.get_context(bot=bot, chat_id=user_id, user_id=user_id)
+        if (await ctx.get_data()).get("payment_id") == pid:
+            await ctx.clear()
+    except Exception as e:
+        logging.warning("Could not clear checkout of %s: %s", user_id, e)
+
+
+async def settle(bot: Bot, pid: int, sms_key: str, how: str) -> bool:
+    """Confirm payment `pid` and tell everyone. False if it was already settled."""
+    res = db.settle_payment(pid, sms_key)
+    if res is None:
+        return False
+    p = db.payment(pid)
+    uid = p["user_id"]
+    await _end_checkout(bot, uid, pid)
+    if res["kind"] == "order":
+        o = db.order(res["ref"])
+        if res["changed"]:
+            pack = db.any_pack(o["pack_id"])
+            auto = bool(yp and pack and pack["yupay_sku_id"])
+            try:
+                await bot.send_message(uid, (
+                    f"✅ To'lov qabul qilindi! Buyurtma <b>#{o['id']}</b>\n"
+                    + (f"⚡ {item_word(pack).capitalize()} yuborilmoqda, 1–5 daqiqada tushadi."
+                       if auto else "Tez orada akkauntingizga tushadi.")),
+                    reply_markup=main_kb(uid))
+            except Exception as e:
+                logging.warning("Could not notify user %s: %s", uid, e)
+            await _to_admins(bot, f"🤖 {how}: {som(p['amount'])} keldi\n\n" + order_text(o),
+                             admin_kb(o["id"], "paid"))
+            if auto:
+                start_delivery(bot, o["id"])
+        else:
+            await _to_admins(bot, f"ℹ️ #{o['id']} uchun {som(p['amount'])} bankdan keldi "
+                                  "(buyurtma oldinroq qo'lda tasdiqlangan).")
+    else:
+        if res["changed"]:
+            try:
+                await bot.send_message(uid, (
+                    f"✅ Balansingizga <b>{som(p['amount'])}</b> tushdi!\n"
+                    f"👛 Balans: <b>{som(db.balance(uid))}</b>\n\n"
+                    "Endi paketni tanlab, balansdan bir bosishda to'lashingiz mumkin 💎"),
+                    reply_markup=main_kb(uid))
+            except Exception as e:
+                logging.warning("Could not notify user %s: %s", uid, e)
+            who = f"@{esc(p['username'])}" if p["username"] else f"id {uid}"
+            await _to_admins(bot, f"🤖 {how}: to'ldirish #{res['ref']} — {who}, "
+                                  f"{som(p['amount'])} balansga tushdi.")
+        else:
+            await _to_admins(bot, f"ℹ️ To'ldirish #{res['ref']} uchun {som(p['amount'])} "
+                                  "bankdan keldi (oldinroq qo'lda tasdiqlangan).")
+    return True
+
+
+async def handle_credit(bot: Bot, c: sms_pay.Credit):
+    since = int(time.time()) - PAY_UNIQUE_HOURS * 3600
+    p = db.waiting_payment(c.amount, since)
+    src = f" ({esc(c.sms.source)})" if c.sms.source else ""
+    if p and c.trusted:
+        await settle(bot, p["id"], c.sms.key, "Avto-tasdiqlandi")
+        return
+    if p:  # matches a checkout, but the balance check failed: an admin decides
+        what = "buyurtma" if p["kind"] == "order" else "to'ldirish"
+        who = f"@{esc(p['username'])}" if p["username"] else f"id {p['user_id']}"
+        await _to_admins(bot, (
+            f"⚠️ Kartaga {som(c.amount)} keldi{src}, {who} ning {what}iga mos.\n"
+            f"Avtomatik tasdiqlanmadi: {esc(c.reason)}.\n"
+            "Bank ilovasida pul tushganini tekshirib, tasdiqlang."),
+            InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                text="✅ Pul keldi, tasdiqlash",
+                callback_data=f"sp:{p['id']}:{c.sms.key}")]]))
+        return
+    await _to_admins(bot, f"💳 Kartaga {som(c.amount)} keldi{src}. Mos keladigan buyurtma "
+                          "topilmadi (mijoz boshqa summa o'tkazgan bo'lishi mumkin). "
+                          "Chek kelsa, odatdagidek tasdiqlang.")
+
+
+@router.callback_query(F.data.startswith("sp:"))
+async def settle_by_admin(cb: CallbackQuery, bot: Bot):
+    if not is_admin(cb.from_user.id):
+        await cb.answer("Ruxsat yo'q", show_alert=True)
+        return
+    _, pid, key = cb.data.split(":")
+    ok = await settle(bot, int(pid), key, "Admin tasdiqladi")
+    if ok:
+        sms_pay.resync(db, key)
+    try:
+        await cb.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await cb.answer("Tasdiqlandi" if ok else "Allaqachon tasdiqlangan", show_alert=not ok)
+
+
+async def sms_loop(bot: Bot):
+    warned = False
+    while True:
+        try:
+            rows = sms_pay.read_feed(SMS_FILE, SMS_SENDER)
+            age = sms_pay.feed_age(SMS_FILE)
+            stale = age is not None and time.time() - age > 300
+            if rows is None or stale:
+                if not warned:
+                    warned = True
+                    await _to_admins(bot, (
+                        "⚠️ Bank SMS'lari o'qilmayapti, avto-to'lov to'xtadi "
+                        f"({'fayl topilmadi' if rows is None else 'fayl 5 daqiqadan beri yangilanmagan'}"
+                        f": {esc(SMS_FILE)}). Termux'da sms_feed.sh ishlayotganini tekshiring. "
+                        "Hozircha cheklarni qo'lda tasdiqlang."))
+            else:
+                if warned:
+                    warned = False
+                    await _to_admins(bot, "✅ Bank SMS'lari yana o'qilyapti, avto-to'lov ishlayapti.")
+                for credit in sms_pay.scan(db, rows, SMS_CARD):
+                    await handle_credit(bot, credit)
+        except Exception:
+            logging.exception("SMS loop error")
+        await asyncio.sleep(SMS_POLL_SECONDS)
+
+
+async def _resume_deliveries(bot: Bot):
+    if not yp:
+        return
+    for o in db.yupay_inflight():
+        start_delivery(bot, o["id"])
+
+
+class ShrinkTooLongMarkup(BaseRequestMiddleware):
+    """Telegram caps keyboard size; when it says "reply markup is too long",
+    shrink the store button's URL and send again (a few times at most)."""
+
+    async def __call__(self, make_request, bot, method):
+        for _ in range(4):
+            try:
+                return await make_request(bot, method)
+            except TelegramBadRequest as e:
+                markup = getattr(method, "reply_markup", None)
+                if "too long" not in str(e).lower() or not markup or not shrink_markup(markup):
+                    raise
+                logging.warning("Store button too long; budget now %s", URL_BUDGET)
+        return await make_request(bot, method)
+
+
+async def main():
+    logging.basicConfig(level=logging.INFO)
+    bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    bot.session.middleware(ShrinkTooLongMarkup())
+    global DP
+    dp = DP = Dispatcher()
+    dp.include_router(router)
+    await bot.delete_webhook(drop_pending_updates=False)
+    await _resume_deliveries(bot)
+    asyncio.create_task(catalog_loop())
+    if SMS_AUTO:
+        if len(SMS_CARD) == 4:
+            asyncio.create_task(sms_loop(bot))
+        else:
+            logging.warning("SMS_AUTO is on but the card's last 4 digits are unknown")
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
