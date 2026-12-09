@@ -31,6 +31,8 @@ ADMIN_IDS = {int(x) for x in os.environ["ADMIN_IDS"].replace(" ", "").split(",")
 SUPPORT = os.environ.get("SUPPORT", "RAKHIMOV_24_04").lstrip("@")
 PROMO = os.environ.get("PROMO", "💎 Genshin, Honkai va boshqa o'yinlarga donat — @TezDonatUz_bot")
 db = DB(os.environ.get("DB_PATH", "anime.db"))
+# Channel that gets an announcement when an admin adds a NEW anime ("-" or empty turns it off).
+ANNOUNCE_CHANNEL = os.environ.get("ANNOUNCE_CHANNEL", "@anisensei_tv").strip()
 SITE_DIRTY = asyncio.Event()
 router = Router()
 
@@ -744,9 +746,36 @@ STEPS = [
 ]
 
 
+async def announce(bot: Bot, d: dict) -> str | None:
+    """Post a new anime's card to ANNOUNCE_CHANNEL with a button that opens it in the bot.
+    Returns an error text, or None when it was posted (or announcing is off)."""
+    if ANNOUNCE_CHANNEL in ("", "-"):
+        return None
+    me = await bot.get_me()
+    lines = [f"🎬 <b>{esc(d['title'])}</b>"]
+    for icon, key in (("🎭", "genre"), ("📺", "episodes"), ("⭐", "rating")):
+        if d.get(key):
+            lines.append(f"{icon} {esc(d[key])}")
+    if d.get("about"):
+        about = str(d["about"])
+        lines.append("\n" + esc(about[:600] + ("…" if len(about) > 600 else "")))
+    lines.append(f"\n🔢 Kod: <code>{esc(d['code'])}</code>")
+    text = "\n".join(lines)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text="▶️ Botda ko'rish", url=f"https://t.me/{me.username}?start={d['code']}")]])
+    try:
+        if d.get("photo"):
+            await bot.send_photo(ANNOUNCE_CHANNEL, d["photo"], caption=text, reply_markup=kb)
+        else:
+            await bot.send_message(ANNOUNCE_CHANNEL, text, reply_markup=kb)
+    except Exception as e:  # bot not admin in the channel, wrong name, ...
+        return str(e)
+    return None
+
+
 def _register(state_obj, key, next_prompt, idx):
     @router.message(state_obj)
-    async def step(msg: Message, state: FSMContext):
+    async def step(msg: Message, state: FSMContext, bot: Bot):
         if not is_admin(msg.from_user.id):
             return
         if key == "photo":
@@ -779,11 +808,17 @@ def _register(state_obj, key, next_prompt, idx):
             return
         data = await state.get_data()
         await state.clear()
+        is_new = db.get(data["code"]) is None
         db.save(data)
         SITE_DIRTY.set()
         await msg.answer("✅ Saqlandi! Foydalanuvchilar shunday ko'radi:",
                          reply_markup=main_kb(msg.from_user.id))
         await send_card(msg, data["code"])
+        if is_new and ANNOUNCE_CHANNEL not in ("", "-"):
+            err = await announce(bot, data)
+            await msg.answer(f"📢 {esc(ANNOUNCE_CHANNEL)} kanaliga e'lon chiqdi." if err is None else
+                             f"⚠️ Kanalga e'lon chiqmadi: <code>{esc(err)}</code>\n"
+                             "Bot kanalda admin bo'lib, xabar yuborish huquqi borligini tekshiring.")
     return step
 
 
