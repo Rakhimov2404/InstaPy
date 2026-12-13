@@ -5,3 +5,4 @@ __pycache__/
 sms.json
 sms.json.tmp
 sms_feed.log
+backups/

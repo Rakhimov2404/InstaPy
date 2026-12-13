@@ -29,7 +29,9 @@ from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
+    LabeledPrice,
     Message,
+    PreCheckoutQuery,
     ReplyKeyboardMarkup,
     WebAppInfo,
 )
@@ -73,10 +75,20 @@ SMS_POLL_SECONDS = int(os.environ.get("SMS_POLL_SECONDS", "10"))
 PAY_TAIL_MAX = int(os.environ.get("PAY_TAIL_MAX", "300"))     # unique tail: 1..300 so'm
 PAY_UNIQUE_HOURS = int(os.environ.get("PAY_UNIQUE_HOURS", "24"))
 
+# Telegram Stars (XTR). STARS_RATE = so'm per Star; a pack costs ceil(price / STARS_RATE)
+# Stars unless an admin set its own with /setstars. Unset or 0: no Stars button at all.
+STARS_RATE = float(os.environ.get("STARS_RATE", "0") or 0)
+STARS_INVOICE_HOURS = int(os.environ.get("STARS_INVOICE_HOURS", "24"))
+BACKUP_DIR = os.environ.get("BACKUP_DIR", "backups").strip()
+BACKUP_KEEP = int(os.environ.get("BACKUP_KEEP", "14"))
+
 db = DB(DB_PATH)
 yp = Yupay(YUPAY_KEY, YUPAY_URL) if YUPAY_KEY else None
 DP: "Dispatcher | None" = None  # set in main(); used to end a customer's checkout
 router = Router()
+# Payment updates go first: a customer still on the "send the receipt" step must not have
+# Telegram's successful_payment message swallowed by that step's handlers.
+pay_router = Router()
 NAMES: dict[int, str] = {}  # first names for the Mini App greeting (memory only)
 
 
@@ -94,11 +106,13 @@ BTN_CANCEL = "❌ Bekor qilish"
 BTN_BALANCE = "💰 Balans"
 MIN_TOPUP = int(os.environ.get("MIN_TOPUP", "5000"))
 BTN_ADMIN = "🛠 Admin panel"
+BTN_HISTORY = "💳 To'lovlar tarixi"
 
 _MAIN_ROWS = [
     [KeyboardButton(text=BTN_BUY)],
     [KeyboardButton(text=BTN_BALANCE), KeyboardButton(text=BTN_ORDERS)],
     [KeyboardButton(text=BTN_PRICES), KeyboardButton(text=BTN_HELP)],
+    [KeyboardButton(text=BTN_HISTORY)],
 ]
 MAIN_KB = ReplyKeyboardMarkup(keyboard=_MAIN_ROWS, resize_keyboard=True)
 ADMIN_MAIN_KB = ReplyKeyboardMarkup(
@@ -417,6 +431,7 @@ def main_kb(user_id: int, game: str | None = None) -> ReplyKeyboardMarkup:
             # One button: the game's store. Free Fire / other games are picked inside it.
             rows = [[KeyboardButton(text=f"🛍 {game}"[:40],
                                     web_app=WebAppInfo(url=webapp_url(user_id, game)))]]
+        rows = rows + [[KeyboardButton(text=BTN_HISTORY)]]
     if is_admin(user_id):
         rows = rows + [[KeyboardButton(text=BTN_ADMIN)]]
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
@@ -446,6 +461,7 @@ def admin_kb(order_id: int, status: str) -> InlineKeyboardMarkup | None:
         if o and o["paid_with"] == "balance":
             rows.append([InlineKeyboardButton(text="↩️ Bekor qilish va balansga qaytarish",
                                               callback_data=f"rf:{order_id}")])
+        rows += stars_refund_rows(o)
         return InlineKeyboardMarkup(inline_keyboard=rows)
     return None
 
@@ -457,7 +473,8 @@ def order_text(o) -> str:
         f"👤 Mijoz: {who} (<code>{o['user_id']}</code>)\n"
         f"💎 Paket: {esc(o['pack_title'])}\n"
         f"💰 Summa: {som(o['price'])}"
-        + (" (💰 balansdan)" if o["paid_with"] == "balance" else "") + "\n"
+        + (" (💰 balansdan)" if o["paid_with"] == "balance" else "")
+        + (stars_note(o) if o["paid_with"] == "stars" else "") + "\n"
         + order_ids_text(o) + "\n"
         f"📌 Holat: {STATUS_LABELS[o['status']]}"
         + (f"\n🤖 YuPay: {YP_LABELS.get(o['yupay_state'], o['yupay_state'])}"
@@ -539,7 +556,8 @@ async def help_(msg: Message):
         "Qanday ishlaydi:\n"
         "1. Paketni tanlang\n"
         "2. Free Fire ID'ingizni yuboring\n"
-        "3. Kartaga to'lang va chek rasmini yuboring\n"
+        "3. Kartaga to'lang va chek rasmini yuboring"
+        + (" yoki ⭐ Telegram Stars bilan to'lang" if STARS_RATE > 0 else "") + "\n"
         "4. To'lov tasdiqlangach almaz akkauntingizga tushadi"
     )
 
@@ -704,13 +722,17 @@ async def process_ff_id(msg: Message, state: FSMContext, pack_id: int, ff_id: st
         "pack_id": pack["id"], "pack_title": pack["title"], "ff_id": ff_id,
         "player_name": player_name,
         "extra": json.dumps(extra, ensure_ascii=False) if extra else None})
+    stars = stars_price(pack)
+    star_row = ([[InlineKeyboardButton(text=f"⭐ Stars bilan to'lash · {stars} ⭐",
+                                       callback_data="stars")]] if stars else [])
     if bal >= pack["price"]:
         await msg.answer(
             head + f"Balansdan bir bosishda to'lang — {item_word(pack)} darhol yuboriladi 👇\n"
             + ("Yoki kartaga to'lang:\n\n" + card_text() + auto_pay_text(pay_amount)
                if pay_amount else "Yoki kartaga to'lab, chek rasmini yuboring."),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-                text=f"💰 Balansdan to'lash · {som(pack['price'])}", callback_data="paybal")]]),
+                text=f"💰 Balansdan to'lash · {som(pack['price'])}", callback_data="paybal")]]
+                + star_row),
         )
         if not pay_amount:
             await msg.answer("Chek yuborish uchun rasmni shu yerga tashlang 📸",
@@ -718,14 +740,18 @@ async def process_ff_id(msg: Message, state: FSMContext, pack_id: int, ff_id: st
         return
     if pay_amount:
         await msg.answer(head + card_text() + auto_pay_text(pay_amount), reply_markup=CANCEL_KB)
-        return
-    await msg.answer(
-        head + card_text() + "\n\nTo'lovni amalga oshirib, <b>chek rasmini (skrinshot)</b> "
-        "shu yerga yuboring 📸\n"
-        "⚠️ Cheksiz to'lov qabul qilinmaydi. Pul o'tkazayotganda chek yoki video "
-        "olganingizga ishonch hosil qiling.",
-        reply_markup=CANCEL_KB,
-    )
+    else:
+        await msg.answer(
+            head + card_text() + "\n\nTo'lovni amalga oshirib, <b>chek rasmini (skrinshot)</b> "
+            "shu yerga yuboring 📸\n"
+            "⚠️ Cheksiz to'lov qabul qilinmaydi. Pul o'tkazayotganda chek yoki video "
+            "olganingizga ishonch hosil qiling.",
+            reply_markup=CANCEL_KB,
+        )
+    if star_row:
+        await msg.answer("⭐ Yoki <b>Telegram Stars</b> bilan to'lang — karta va chek kerak emas, "
+                         f"{item_word(pack)} to'lovdan so'ng avtomatik yuboriladi.",
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=star_row))
 
 
 async def reserve_payment(user, state: FSMContext, kind: str, base: int, payload: dict):
@@ -933,10 +959,19 @@ async def admin_stats(msg: Message):
     day_start = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)))
     month_start = int(time.mktime((lt.tm_year, lt.tm_mon, 1, 0, 0, 0, 0, 0, -1)))
     d, m, a = db.stats(day_start), db.stats(month_start), db.stats(0)
+    names = {"card": "💳 karta", "balance": "💰 balans", "stars": "⭐ Stars"}
+
+    def split(since):
+        by, stars = db.stats_by_method(since)
+        parts = [f"{names.get(k, k)}: {n} ta — {som(t)}" for k, (n, t) in sorted(by.items())]
+        if stars:
+            parts.append(f"⭐ olingan: {stars} Stars")
+        return ("\n   " + "\n   ".join(parts)) if parts else ""
+
     await msg.answer(
         "📊 <b>Savdo (yetkazilgan buyurtmalar)</b>\n\n"
-        f"Bugun: {d['n']} ta — {som(d['total'])}\n"
-        f"Shu oy: {m['n']} ta — {som(m['total'])}\n"
+        f"Bugun: {d['n']} ta — {som(d['total'])}{split(day_start)}\n"
+        f"Shu oy: {m['n']} ta — {som(m['total'])}{split(month_start)}\n"
         f"Jami: {a['n']} ta — {som(a['total'])}"
     )
 
@@ -1455,6 +1490,277 @@ async def admin_topups(msg: Message):
         await msg.answer(topup_admin_text(t), reply_markup=topup_kb(t["id"]))
 
 
+# ---------------- Telegram Stars (XTR) ----------------
+# Flow: "⭐ Stars bilan to'lash" -> invoice (one row in star_payments, payload carries its id
+# and a random nonce) -> pre_checkout_query re-checks everything within 10 s ->
+# successful_payment is checked again and settled once (charge_id is UNIQUE) -> the order
+# becomes 'paid' and goes to YuPay like any other; 'done' only when YuPay says delivered.
+# A screenshot is never proof here: only Telegram's own successful_payment update is.
+
+STAR_PAYLOAD = "tz"
+
+
+def stars_price(pack) -> int | None:
+    """Stars this pack costs, or None when Stars are off for it."""
+    if not pack or STARS_RATE <= 0:
+        return None
+    if pack["stars"]:
+        return int(pack["stars"])
+    return max(1, math.ceil(pack["price"] / STARS_RATE))
+
+
+def stars_note(o) -> str:
+    sp = db.star_by_order(o["id"])
+    if not sp:
+        return " (⭐ Stars)"
+    return f" (⭐ {sp['stars']} Stars" + (", qaytarilgan" if sp["status"] == "refunded" else "") + ")"
+
+
+def stars_refund_rows(o) -> list:
+    if not o or o["paid_with"] != "stars" or o["status"] != "paid":
+        return []
+    sp = db.star_by_order(o["id"])
+    if not sp or sp["status"] != "paid":
+        return []
+    return [[InlineKeyboardButton(text=f"↩️ {sp['stars']} Stars'ni qaytarish",
+                                  callback_data=f"srf:{sp['id']}")]]
+
+
+def _parse_payload(payload: str):
+    try:
+        tag, sp_id, nonce = (payload or "").split(":")
+        if tag == STAR_PAYLOAD:
+            return int(sp_id), nonce
+    except ValueError:
+        pass
+    return None, None
+
+
+@router.callback_query(F.data == "stars")
+async def stars_cb(cb: CallbackQuery, state: FSMContext, bot: Bot):
+    if await state.get_state() != Buy.receipt.state:
+        await cb.answer("Buyurtma eskirgan, qaytadan tanlang", show_alert=True)
+        return
+    data = await state.get_data()
+    pack = db.pack(data.get("pack_id") or 0)
+    stars = stars_price(pack)
+    if not pack or not data.get("ff_id") or not stars:
+        await cb.answer("Bu paketni Stars bilan to'lab bo'lmaydi", show_alert=True)
+        return
+    cp = db.payment(data["payment_id"]) if data.get("payment_id") else None
+    if cp and cp["status"] == "matched":
+        await cb.answer("Bu buyurtma karta orqali allaqachon to'langan ✅", show_alert=True)
+        return
+    await cb.answer()
+    # Pressing twice re-sends the same invoice instead of opening a second one.
+    sp = db.star_payment(data["star_id"]) if data.get("star_id") else None
+    if not (sp and sp["status"] == "invoiced" and sp["stars"] == stars
+            and sp["pack_id"] == pack["id"] and sp["ff_id"] == data["ff_id"]):
+        sp_id, _ = db.new_star_invoice(cb.from_user.id, cb.from_user.username, pack, stars,
+                                       data["ff_id"], data.get("player_name"), data.get("extra"),
+                                       data.get("payment_id"))
+        await state.update_data(star_id=sp_id)
+        sp = db.star_payment(sp_id)
+    who = data["ff_id"] + (f" ({data['player_name']})" if data.get("player_name") else "")
+    await bot.send_invoice(
+        cb.message.chat.id,
+        title=pack["title"][:32],
+        description=(f"{pack['game'] or 'Free Fire'} · ID: {who}. "
+                     "To'lovdan so'ng avtomatik yuboriladi.")[:255],
+        payload=f"{STAR_PAYLOAD}:{sp['id']}:{sp['nonce']}",
+        currency="XTR",
+        prices=[LabeledPrice(label=pack["title"][:32], amount=stars)],
+    )
+
+
+@pay_router.pre_checkout_query()
+async def stars_pre_checkout(q: PreCheckoutQuery):
+    """Last check before Telegram takes the Stars. Must answer within 10 seconds."""
+    sp_id, nonce = _parse_payload(q.invoice_payload)
+    sp = db.star_payment(sp_id) if sp_id else None
+    error = None
+    if q.currency != "XTR" or not sp or sp["nonce"] != nonce:
+        error = "Hisob-faktura topilmadi. Buyurtmani qaytadan bering."
+    elif sp["user_id"] != q.from_user.id:
+        error = "Bu hisob-faktura boshqa foydalanuvchiniki."
+    elif sp["status"] != "invoiced":
+        error = "Bu buyurtma allaqachon to'langan yoki bekor qilingan."
+    elif q.total_amount != sp["stars"]:
+        error = "Summa mos kelmadi. Buyurtmani qaytadan bering."
+    elif time.time() - sp["created_at"] > STARS_INVOICE_HOURS * 3600:
+        error = "Hisob-faktura eskirgan. Buyurtmani qaytadan bering."
+    elif not db.pack(sp["pack_id"]):
+        error = "Bu paket endi sotilmayapti."
+    else:
+        cp = db.payment(sp["card_payment_id"]) if sp["card_payment_id"] else None
+        if cp and cp["status"] == "matched":
+            error = "Bu buyurtma karta orqali allaqachon to'langan."
+    if error:
+        await q.answer(ok=False, error_message=error)
+    else:
+        await q.answer(ok=True)
+
+
+@pay_router.message(F.successful_payment)
+async def stars_paid(msg: Message, bot: Bot):
+    pay = msg.successful_payment
+    uid = msg.from_user.id
+    if pay.currency != "XTR":
+        logging.warning("Ignoring non-Stars payment %s", pay.currency)
+        return
+    charge = pay.telegram_payment_charge_id
+    sp_id, nonce = _parse_payload(pay.invoice_payload)
+    res = (db.settle_star_payment(sp_id, nonce, uid, pay.total_amount, charge)
+           if sp_id else None)
+    if res is None:
+        # Paid, but not for a live invoice of this user/amount: keep it and let an admin refund.
+        db.log_orphan_star_payment(uid, msg.from_user.username, pay.total_amount, charge,
+                                   pay.invoice_payload)
+        row = db.star_by_charge(charge)
+        await msg.answer("⚠️ To'lov qabul qilindi, lekin buyurtmaga mos kelmadi. Admin "
+                         "tekshirib, Stars'ni qaytaradi.", reply_markup=main_kb(uid))
+        await _to_admins(bot, (
+            f"⚠️ Mos kelmagan Stars to'lovi: {pay.total_amount} ⭐ — "
+            + (f"@{esc(msg.from_user.username)}" if msg.from_user.username else f"id {uid}")
+            + f"\nPayload: <code>{esc(pay.invoice_payload)}</code>\n"
+            "Buyurtma yaratilmadi. Qaytarishingiz kerak."),
+            InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                text=f"↩️ {pay.total_amount} Stars'ni qaytarish",
+                callback_data=f"srf:{row['id']}")]]) if row else None)
+        return
+    order_id, new = res
+    if not new:
+        return  # Telegram delivered the same payment twice: already handled
+    if DP is not None:
+        try:
+            ctx = DP.fsm.get_context(bot=bot, chat_id=uid, user_id=uid)
+            if (await ctx.get_data()).get("star_id") == sp_id:
+                await ctx.clear()
+        except Exception as e:
+            logging.warning("Could not clear checkout of %s: %s", uid, e)
+    o = db.order(order_id)
+    pack = db.any_pack(o["pack_id"])
+    auto = bool(yp and pack and pack["yupay_sku_id"])
+    await msg.answer(
+        f"✅ {pay.total_amount} ⭐ qabul qilindi! Buyurtma <b>#{order_id}</b> to'landi.\n"
+        + (f"⚡ {item_word(pack).capitalize()} yuborilmoqda, 1–5 daqiqada tushadi."
+           if auto else f"{item_word(pack).capitalize()} tez orada yuboriladi."),
+        reply_markup=main_kb(uid))
+    await _to_admins(bot, "⭐ Stars bilan to'landi\n\n" + order_text(o), admin_kb(order_id, "paid"))
+    if auto:
+        start_delivery(bot, order_id)
+
+
+@router.callback_query(F.data.startswith("srf:"))
+async def stars_refund(cb: CallbackQuery, bot: Bot):
+    if not is_admin(cb.from_user.id):
+        await cb.answer("Ruxsat yo'q", show_alert=True)
+        return
+    sp_id = int(cb.data.split(":")[1])
+    if not db.star_refund_begin(sp_id):
+        await cb.answer("Qaytarib bo'lmaydi: allaqachon qaytarilgan yoki yetkazilgan",
+                        show_alert=True)
+        return
+    sp = db.star_payment(sp_id)
+    try:
+        await bot.refund_star_payment(user_id=sp["user_id"],
+                                      telegram_payment_charge_id=sp["charge_id"])
+    except Exception as e:
+        db.star_refund_end(sp_id, False)
+        await cb.answer(f"Telegram rad etdi: {e}"[:190], show_alert=True)
+        return
+    db.star_refund_end(sp_id, True)
+    try:
+        await cb.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    what = f"Buyurtma #{sp['order_id']}" if sp["order_id"] else "To'lov"
+    try:
+        await bot.send_message(sp["user_id"], f"↩️ {what}: {sp['stars']} ⭐ hisobingizga qaytarildi.",
+                               reply_markup=main_kb(sp["user_id"]))
+    except Exception as e:
+        logging.warning("Could not notify user %s: %s", sp["user_id"], e)
+    await cb.answer("Stars qaytarildi")
+
+
+@router.message(Command("stars"))
+async def admin_stars(msg: Message, bot: Bot):
+    if not is_admin(msg.from_user.id):
+        return
+    try:
+        bal = await bot.get_my_star_balance()
+        bal_text = f"{bal.amount} ⭐"
+    except Exception as e:
+        bal_text = f"olinmadi ({esc(e)})"
+    labels = {"paid": "✅", "refunding": "⏳", "refunded": "↩️"}
+    lines = [f"{labels.get(r['status'], r['status'])} {r['stars']} ⭐ · "
+             + (f"#{r['order_id']}" if r["order_id"] else "buyurtmasiz")
+             + f" · {esc(r['pack_title'][:30])}" for r in db.star_history()]
+    await msg.answer(
+        "⭐ <b>Telegram Stars</b>\n\n"
+        f"Bot balansi: <b>{bal_text}</b>\n"
+        + (f"Kurs: 1 ⭐ = {STARS_RATE:g} so'm (STARS_RATE)\n" if STARS_RATE > 0
+           else "⚠️ O'chiq: .env ga STARS_RATE qo'ying\n")
+        + "Paket narxini o'zgartirish: <code>/setstars ID STARS</code> (0 — avtomatik)\n\n"
+        + ("<b>Oxirgi to'lovlar:</b>\n" + "\n".join(lines) if lines else "Hali to'lov yo'q."))
+
+
+@router.message(Command("setstars"))
+async def admin_setstars(msg: Message, command: CommandObject):
+    if not is_admin(msg.from_user.id):
+        return
+    try:
+        pack_id, stars = (int(x) for x in (command.args or "").split())
+        if stars < 0 or stars > 100000:
+            raise ValueError
+    except ValueError:
+        await msg.answer("Format: <code>/setstars ID STARS</code>, masalan <code>/setstars 9 70</code>"
+                         "\n0 — narx yana so'mdan avtomatik hisoblanadi.")
+        return
+    if not db.set_pack_stars(pack_id, stars or None):
+        await msg.answer("Bunday paket yo'q")
+        return
+    p = db.any_pack(pack_id)
+    await msg.answer(f"✅ {esc(p['title'])}: {stars_price(p) or '—'} ⭐"
+                     + (" (avtomatik)" if not stars else ""))
+
+
+@router.message(F.text == BTN_HISTORY)
+@router.message(Command("tolovlar"))
+async def payment_history(msg: Message):
+    rows = db.user_payments(msg.from_user.id)
+    if not rows:
+        await msg.answer("Hali to'lovlar yo'q.")
+        return
+    method = {"card": "💳 karta", "balance": "💰 balans", "stars": "⭐ Stars"}
+    lines = []
+    for r in rows:
+        when = time.strftime("%d.%m %H:%M", time.localtime(r["created_at"]))
+        amount = f"{r['amount']} ⭐" if r["kind"] == "stars" else som(r["amount"])
+        if r["kind"] == "topup":
+            st = TOPUP_LABELS.get(r["status"], r["status"])
+        elif r["kind"] == "stars":
+            st = {"paid": "✅ To'landi", "refunding": "⏳ Qaytarilmoqda",
+                  "refunded": "↩️ Qaytarildi"}.get(r["status"], r["status"])
+        else:
+            st = STATUS_LABELS.get(r["status"], r["status"])
+        ref = f"#{r['id']} · " if r["id"] else ""
+        lines.append(f"{when} · {ref}{esc(r['title'][:30])}\n   {amount} · "
+                     f"{method.get(r['method'], r['method'])} · {st}")
+    await msg.answer("💳 <b>To'lovlar tarixi</b>\n\n" + "\n\n".join(lines))
+
+
+async def backup_loop():
+    """A consistent copy of the database once a day, the last BACKUP_KEEP kept."""
+    while True:
+        try:
+            path = await asyncio.to_thread(db.backup, BACKUP_DIR, BACKUP_KEEP)
+            logging.info("Database backup: %s", path)
+        except Exception:
+            logging.exception("Database backup failed")
+        await asyncio.sleep(24 * 3600)
+
+
 # ---------------- YuPay auto-delivery ----------------
 
 _running: set[int] = set()
@@ -1470,6 +1776,7 @@ async def notify_admins(bot: Bot, text: str, order_id: int | None = None):
         o = db.order(order_id)
         if o and o["paid_with"] == "balance" and o["status"] == "paid":
             rows.append([InlineKeyboardButton(text="↩️ Balansga qaytarish", callback_data=f"rf:{order_id}")])
+        rows += stars_refund_rows(o)
         kb = InlineKeyboardMarkup(inline_keyboard=rows)
     for admin in ADMIN_IDS:
         try:
@@ -1578,6 +1885,12 @@ async def _deliver(bot: Bot, order_id: int):
                 return
             if status == "failed":
                 db.set_yupay(order_id, "failed")
+                try:
+                    await bot.send_message(o["user_id"], (
+                        f"⏳ Buyurtma #{order_id}: avtomatik yetkazishda muammo chiqdi. "
+                        "Admin tekshirib, qo'lda yuboradi yoki pulingizni qaytaradi."))
+                except Exception as e:
+                    logging.warning("Could not notify user %s: %s", o["user_id"], e)
                 refunded = st.get("refunded_usd", "0.00")
                 await notify_admins(bot, (
                     f"❌ #{order_id}: YuPay yetkaza olmadi ({esc(reason)}). "
@@ -2018,10 +2331,12 @@ async def main():
     bot.session.middleware(ShrinkTooLongMarkup())
     global DP
     dp = DP = Dispatcher()
+    dp.include_router(pay_router)
     dp.include_router(router)
     await bot.delete_webhook(drop_pending_updates=False)
     await _resume_deliveries(bot)
     asyncio.create_task(catalog_loop())
+    asyncio.create_task(backup_loop())
     if SMS_AUTO:
         if len(SMS_CARD) == 4:
             asyncio.create_task(sms_loop(bot))

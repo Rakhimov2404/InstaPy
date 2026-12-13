@@ -89,6 +89,13 @@ async def main():
             line(bool(mine), f"Avto-to'lov: karta *{B.SMS_CARD}, {B.SMS_SENDER} dan "
                  f"{len(mine)} ta SMS o'qildi" + ("" if mine else
                  " — karta raqami yoki SMS_SENDER to'g'rimi?"))
+    # Telegram Stars
+    if B.STARS_RATE > 0:
+        p = next(iter(B.db.packs(None)), None)
+        line(True, f"Stars: yoqilgan, 1 ⭐ = {B.STARS_RATE:g} so'm"
+             + (f" ({p['title']} = {B.stars_price(p)} ⭐)" if p else ""))
+    else:
+        print("ℹ️ Stars: o'chiq — yoqish uchun .env ga STARS_RATE=... (1 Star necha so'm)")
     print("\nTayyor. Do'konni ochish uchun botga /start yozing.")
 
 

@@ -92,6 +92,41 @@ Yoqish:
 SMS o'quvchi to'xtasa, bot 5 daqiqada sizga xabar beradi va cheklar avvalgidek qo'lda tasdiqlanadi.
 Sinov: `venv/bin/python test_sms_pay.py` → `OK`.
 
+## Telegram Stars (⭐ XTR)
+
+Karta va balans bilan birga mijoz **Telegram Stars** bilan ham to'lay oladi. Karta, chek va
+hosting kerak emas, bot odatdagidek polling'da ishlaydi.
+
+1. Ubuntu ichidagi `.env` ga qo'shing: `STARS_RATE=150` (1 Star necha so'm turadi).
+   Paket narxi = so'mdagi narx ÷ STARS_RATE, yuqoriga yaxlitlanadi. 0 yoki bo'sh — Stars o'chiq.
+2. Botni qayta ishga tushiring. Mijoz ID'ni yuborgach "⭐ Stars bilan to'lash" tugmasi chiqadi.
+3. Bitta paketga o'z narxi: `/setstars ID STARS` (`0` — yana avtomatik).
+
+Xavfsizlik:
+- har bir buyurtmaga alohida hisob-faktura;
+- to'lovdan oldin (`pre_checkout_query`) va keyin (`successful_payment`) foydalanuvchi,
+  summa va payload qayta tekshiriladi;
+- `telegram_payment_charge_id` bazada UNIQUE, shuning uchun bitta to'lov ikki marta hisoblanmaydi;
+- karta orqali to'langan buyurtmani Stars bilan qayta to'lab bo'lmaydi (va aksincha).
+
+To'lovdan keyin buyurtma **paid** bo'ladi va YuPay'ga yuboriladi. **done** faqat YuPay
+`delivered` deganda qo'yiladi. YuPay ulanmagan paket adminga qo'lda yuborish uchun keladi.
+
+Admin:
+- `/stars` — botning Stars balansi va oxirgi to'lovlar;
+- "↩️ Stars'ni qaytarish" tugmasi (`refundStarPayment`) — faqat yetkazilmagan buyurtmaga;
+- `/stats` — kunlik va oylik savdo, karta, balans va Stars bo'yicha.
+
+Mijoz: "💳 To'lovlar tarixi" tugmasi yoki `/tolovlar`.
+
+Stars'ni pulga aylantirish (Fragment, TON) va uning shartlari: @BotFather → botingiz →
+Balance. Kurs va kutish muddatini o'sha yerdan tekshiring.
+
+Testlar: `venv/bin/python test_stars.py`
+
+Baza har kuni `backups/` papkasiga nusxalanadi, oxirgi 14 kunlik nusxa saqlanadi
+(`BACKUP_DIR`, `BACKUP_KEEP`).
+
 ## Mini ilova (Telegram Web App)
 
 `docs/index.html` — to'q ko'k va oltin rangli do'kon sahifasi. Server kerak emas:

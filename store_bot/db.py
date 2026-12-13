@@ -1,7 +1,9 @@
 """SQLite storage for packs (price list) and orders."""
 
 import json
+import os
 import random
+import secrets
 import sqlite3
 from contextlib import contextmanager
 import time
@@ -148,6 +150,35 @@ class DB:
                 );
                 """
             )
+            # Telegram Stars (XTR): one row per invoice. charge_id is UNIQUE, so one Telegram
+            # payment can never create two orders, however often its update is delivered.
+            c.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS star_payments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    username TEXT,
+                    pack_id INTEGER NOT NULL,
+                    pack_title TEXT NOT NULL,
+                    price INTEGER NOT NULL,          -- so'm price of the pack at invoice time
+                    stars INTEGER NOT NULL,          -- amount the invoice asks, in Stars
+                    ff_id TEXT NOT NULL,
+                    player_name TEXT,
+                    extra TEXT,
+                    nonce TEXT NOT NULL,             -- random part of the invoice payload
+                    status TEXT NOT NULL DEFAULT 'invoiced',
+                        -- invoiced / paid / refunding / refunded
+                    charge_id TEXT UNIQUE,           -- telegram_payment_charge_id
+                    order_id INTEGER,
+                    card_payment_id INTEGER,         -- the card checkout shown alongside it
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS star_payments_order ON star_payments(order_id);
+                """
+            )
+            if "stars" not in [r[1] for r in c.execute("PRAGMA table_info(packs)")]:
+                c.execute("ALTER TABLE packs ADD COLUMN stars INTEGER")  # manual Stars price
             c.execute("CREATE INDEX IF NOT EXISTS packs_game ON packs(active, game)")
             c.execute("CREATE INDEX IF NOT EXISTS packs_sku ON packs(yupay_sku_id)")
             if c.execute("SELECT COUNT(*) FROM packs").fetchone()[0] == 0:
@@ -630,6 +661,179 @@ class DB:
         with closing(self._conn()) as c, c:
             c.execute("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = "
                       "excluded.v", (k, None if v is None else str(v)))
+
+    # ---- Telegram Stars ----
+    def new_star_invoice(self, user_id, username, pack, stars: int, ff_id, player_name=None,
+                         extra=None, card_payment_id=None) -> tuple[int, str]:
+        now, nonce = int(time.time()), secrets.token_hex(8)
+        with closing(self._conn()) as c, c:
+            cur = c.execute(
+                """INSERT INTO star_payments (user_id, username, pack_id, pack_title, price,
+                       stars, ff_id, player_name, extra, nonce, card_payment_id, created_at,
+                       updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (user_id, username, pack["id"], pack["title"], pack["price"], stars, ff_id,
+                 player_name, extra, nonce, card_payment_id, now, now))
+            return cur.lastrowid, nonce
+
+    def star_payment(self, sp_id: int):
+        with closing(self._conn()) as c:
+            return c.execute("SELECT * FROM star_payments WHERE id = ?", (sp_id,)).fetchone()
+
+    def star_by_order(self, order_id: int):
+        with closing(self._conn()) as c:
+            return c.execute("SELECT * FROM star_payments WHERE order_id = ?",
+                             (order_id,)).fetchone()
+
+    def settle_star_payment(self, sp_id: int, nonce: str, user_id: int, stars: int,
+                            charge_id: str):
+        """Turn a paid invoice into a paid order, once. Returns (order_id, new) or None.
+
+        None: the payment does not match its invoice (wrong user, amount or payload) —
+        the caller tells an admin, who refunds it. (existing_order_id, False): Telegram
+        sent the same payment again.
+        """
+        now = int(time.time())
+        conn = self._conn()
+        conn.isolation_level = None
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            dup = conn.execute("SELECT order_id FROM star_payments WHERE charge_id = ?",
+                               (charge_id,)).fetchone()
+            if dup:
+                conn.execute("ROLLBACK")
+                return dup[0], False
+            sp = conn.execute("SELECT * FROM star_payments WHERE id = ?", (sp_id,)).fetchone()
+            if (not sp or sp["status"] != "invoiced" or sp["nonce"] != nonce
+                    or sp["user_id"] != user_id or sp["stars"] != stars):
+                conn.execute("ROLLBACK")
+                return None
+            if sp["card_payment_id"]:
+                # The same checkout must not be paid twice: card first means no Stars order,
+                # Stars first closes the card amount so a later bank SMS settles nothing.
+                cp = conn.execute("SELECT status FROM payments WHERE id = ?",
+                                  (sp["card_payment_id"],)).fetchone()
+                if cp and cp["status"] == "matched":
+                    conn.execute("ROLLBACK")
+                    return None
+                conn.execute("UPDATE payments SET status = 'closed', updated_at = ? "
+                             "WHERE id = ? AND status = 'waiting'", (now, sp["card_payment_id"]))
+            cur = conn.execute(
+                """INSERT INTO orders (user_id, username, pack_id, pack_title, price, ff_id,
+                       receipt_file_id, status, created_at, updated_at, player_name, paid_with,
+                       extra)
+                   VALUES (?, ?, ?, ?, ?, ?, NULL, 'paid', ?, ?, ?, 'stars', ?)""",
+                (sp["user_id"], sp["username"], sp["pack_id"], sp["pack_title"], sp["price"],
+                 sp["ff_id"], now, now, sp["player_name"], sp["extra"]))
+            order_id = cur.lastrowid
+            conn.execute("UPDATE star_payments SET status = 'paid', charge_id = ?, order_id = ?, "
+                         "updated_at = ? WHERE id = ?", (charge_id, order_id, now, sp_id))
+            # Other open invoices for the same checkout can no longer be paid.
+            conn.execute("UPDATE star_payments SET status = 'expired', updated_at = ? "
+                         "WHERE user_id = ? AND status = 'invoiced' AND pack_id = ? AND ff_id = ?",
+                         (now, sp["user_id"], sp["pack_id"], sp["ff_id"]))
+            conn.execute("COMMIT")
+            return order_id, True
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+    def log_orphan_star_payment(self, user_id, username, stars: int, charge_id: str,
+                                payload: str) -> bool:
+        """Record a Stars payment that matched no invoice, so it is never lost. False if
+        this charge was already recorded."""
+        now = int(time.time())
+        with closing(self._conn()) as c, c:
+            cur = c.execute(
+                """INSERT OR IGNORE INTO star_payments (user_id, username, pack_id, pack_title,
+                       price, stars, ff_id, nonce, status, charge_id, created_at, updated_at)
+                   VALUES (?, ?, 0, ?, 0, ?, '', '', 'paid', ?, ?, ?)""",
+                (user_id, username, "Mos kelmagan to'lov: " + payload[:60], stars, charge_id,
+                 now, now))
+            return cur.rowcount > 0
+
+    def star_by_charge(self, charge_id: str):
+        with closing(self._conn()) as c:
+            return c.execute("SELECT * FROM star_payments WHERE charge_id = ?",
+                             (charge_id,)).fetchone()
+
+    def star_refund_begin(self, sp_id: int) -> bool:
+        """paid -> refunding, only if its order was not delivered. One refund at a time."""
+        with closing(self._conn()) as c, c:
+            row = c.execute("SELECT s.status, o.status AS ostatus FROM star_payments s "
+                            "LEFT JOIN orders o ON o.id = s.order_id WHERE s.id = ?",
+                            (sp_id,)).fetchone()
+            if not row or row["status"] != "paid" or row["ostatus"] == "done":
+                return False
+            return c.execute("UPDATE star_payments SET status = 'refunding', updated_at = ? "
+                             "WHERE id = ? AND status = 'paid'",
+                             (int(time.time()), sp_id)).rowcount > 0
+
+    def star_refund_end(self, sp_id: int, ok: bool) -> None:
+        now = int(time.time())
+        with closing(self._conn()) as c, c:
+            c.execute("UPDATE star_payments SET status = ?, updated_at = ? WHERE id = ?",
+                      ("refunded" if ok else "paid", now, sp_id))
+            if ok:
+                c.execute("UPDATE orders SET status = 'rejected', updated_at = ? WHERE id = "
+                          "(SELECT order_id FROM star_payments WHERE id = ?) AND status != 'done'",
+                          (now, sp_id))
+
+    def star_history(self, limit: int = 15):
+        with closing(self._conn()) as c:
+            return c.execute("SELECT * FROM star_payments WHERE status != 'invoiced' "
+                             "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+
+    def set_pack_stars(self, pack_id: int, stars: int | None) -> bool:
+        with closing(self._conn()) as c, c:
+            return c.execute("UPDATE packs SET stars = ? WHERE id = ?",
+                             (stars, pack_id)).rowcount > 0
+
+    def user_payments(self, user_id: int, limit: int = 15):
+        """Card, balance and Stars payments of one customer, newest first."""
+        with closing(self._conn()) as c:
+            return c.execute(
+                """SELECT * FROM (
+                     SELECT 'order' AS kind, id, pack_title AS title, price AS amount,
+                            paid_with AS method, status, created_at FROM orders
+                       WHERE user_id = ? AND paid_with != 'stars'
+                     UNION ALL
+                     SELECT 'topup', id, 'Balansni to''ldirish', amount, 'card', status,
+                            created_at FROM topups WHERE user_id = ?
+                     UNION ALL
+                     SELECT 'stars', order_id, pack_title, stars, 'stars', status, created_at
+                       FROM star_payments WHERE user_id = ? AND status != 'invoiced')
+                   ORDER BY created_at DESC LIMIT ?""",
+                (user_id, user_id, user_id, limit)).fetchall()
+
+    def stats_by_method(self, since: int):
+        """Delivered orders since `since`: {method: (count, so'm)} plus Stars received."""
+        with closing(self._conn()) as c:
+            rows = c.execute(
+                "SELECT paid_with, COUNT(*), COALESCE(SUM(price), 0) FROM orders "
+                "WHERE status = 'done' AND updated_at >= ? GROUP BY paid_with",
+                (since,)).fetchall()
+            stars = c.execute(
+                "SELECT COALESCE(SUM(stars), 0) FROM star_payments WHERE status = 'paid' "
+                "AND updated_at >= ?", (since,)).fetchone()[0]
+            return {r[0]: (r[1], r[2]) for r in rows}, stars
+
+    def backup(self, folder: str, keep: int = 14) -> str:
+        """Consistent copy of the live database (SQLite backup API); keeps the last `keep`."""
+        os.makedirs(folder, exist_ok=True)
+        dest = os.path.join(folder, time.strftime("store-%Y%m%d.db"))
+        src, dst = sqlite3.connect(self.path), sqlite3.connect(dest)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+        old = sorted(f for f in os.listdir(folder) if f.startswith("store-") and f.endswith(".db"))
+        for f in old[:-keep]:
+            os.remove(os.path.join(folder, f))
+        return dest
 
     def stats(self, since: int):
         with closing(self._conn()) as c:
