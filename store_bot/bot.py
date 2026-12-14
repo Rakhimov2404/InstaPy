@@ -1117,6 +1117,37 @@ async def admin_setprice(msg: Message, command: CommandObject):
     await msg.answer(f"✅ Narx yangilandi: {som(price)}" if ok else "Bunday paket yo'q")
 
 
+@router.message(Command("ustama"))
+async def admin_markup(msg: Message, command: CommandObject):
+    """/ustama Standoff 3 — reprice ONE game's YuPay-linked packs at 3 % over cost."""
+    if not is_admin(msg.from_user.id):
+        return
+    parts = (command.args or "").rsplit(maxsplit=1)
+    try:
+        q, pct = parts[0].strip(), float(parts[1].rstrip("%"))
+        assert 0 <= pct <= 100
+    except (IndexError, ValueError, AssertionError):
+        await msg.answer("Format: <code>/ustama O'YIN FOIZ</code>, masalan "
+                         "<code>/ustama Standoff 3</code> (tannarxdan 3% yuqori)")
+        return
+    name = next((g for g in db.games() if g.lower() == q.lower()), None) \
+        or next((g for g in db.games() if q.lower() in g.lower()), None)
+    if not name:
+        await msg.answer(f"«{esc(q)}» topilmadi.")
+        return
+    lines = []
+    for p in db.packs(name):
+        if not p["yupay_price"]:
+            continue
+        new = auto_price(p["yupay_price"], pct)
+        db.set_price(p["id"], new)
+        lines.append(f"• {esc(p['title'])}: {som(p['price'])} → <b>{som(new)}</b>")
+    catalog_changed()
+    await msg.answer(f"✅ <b>{esc(name)}</b>: tannarx + {pct:g}%\n" + "\n".join(lines)
+                     + "\n\nFoyda: <code>/foyda " + esc(name) + "</code>" if lines
+                     else "Bu o'yinda YuPay'ga ulangan paket yo'q.")
+
+
 @router.message(Command("addpack"))
 async def admin_addpack(msg: Message, command: CommandObject):
     if not is_admin(msg.from_user.id):
@@ -1191,6 +1222,7 @@ async def admin_help(msg: Message):
         "/orders — ochiq buyurtmalar\n"
         "/stats — savdo statistikasi\n"
         "/foyda — foyda hisoboti; /foyda O'YIN — har paketdan foyda\n"
+        "/ustama O'YIN FOIZ — bitta o'yin narxini tannarx + FOIZ qilish\n"
         "/packs — paketlar va narxlar\n"
         "/setprice ID NARX — narxni o'zgartirish\n"
         "/addpack ALMAZ NARX [Nomi] — paket qo'shish\n"
