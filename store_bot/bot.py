@@ -1992,6 +1992,7 @@ async def yupay_info(msg: Message):
         "/yupay_import [ustama%] — YuPay'dagi BARCHA o'yinlarni do'konga qo'shish\n"
         "/yupay_skus — YuPay paketlari ro'yxati\n"
         "/yupay_find SO'Z — butun katalogdan qidirish (masalan standoff)\n"
+        "/yupay_find all — API bergan barcha brendlar ro'yxati\n"
         "/yupay_link PAKET_ID SKU_KOD — qo'lda bog'lash"
     )
 
@@ -2130,23 +2131,36 @@ async def yupay_find(msg: Message, command: CommandObject):
     /yupay_import skips (codes/vouchers, variable prices, products without a player field)."""
     if not is_admin(msg.from_user.id) or not yp:
         return
-    q = (command.args or "").strip().lower()
-    if len(q) < 2:
+    # Several lines / several "/yupay_find X" in one message → search each word.
+    raw = (command.args or "").replace("/yupay_find", "\n").lower()
+    terms = [t.strip() for t in raw.splitlines() if len(t.strip()) >= 2]
+    if not terms:
         await msg.answer("Format: <code>/yupay_find standoff</code>")
         return
+    q = " | ".join(terms)
+
+    def hit(text) -> bool:
+        text = (text or "").lower()
+        return any(t in text for t in terms)
     try:
         cat = await yp.catalog()
     except Exception as e:
         await msg.answer(f"❌ Katalogni olib bo'lmadi: {esc(e)}")
         return
+    if terms == ["all"]:  # /yupay_find all — just the brand names the API gives us
+        names = sorted({esc(b.get("name") or b.get("slug") or "?") for b in cat.get("brands", [])})
+        text = f"📚 YuPay API'dagi brendlar ({len(names)} ta):\n" + ", ".join(names)
+        for i in range(0, len(text), 4000):
+            await msg.answer(text[i:i + 4000])
+        return
     lines = []
     for b in cat.get("brands", []):
-        b_hit = q in f"{b.get('name', '')} {b.get('slug', '')}".lower()
+        b_hit = hit(f"{b.get('name', '')} {b.get('slug', '')}")
         for p in b.get("products", []):
-            p_hit = b_hit or q in (p.get("name") or "").lower()
+            p_hit = b_hit or hit(p.get("name"))
             fields = [f.get("key") for f in (p.get("required_fields") or []) if f.get("required")]
             for s in p.get("skus", []):
-                if not (p_hit or q in (s.get("name") or "").lower()):
+                if not (p_hit or hit(s.get("name"))):
                     continue
                 kind = s.get("kind") or "?"
                 why = ("" if kind == "fixed" and s.get("price_usd") and fields
