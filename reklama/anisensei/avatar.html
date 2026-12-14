@@ -1,0 +1,38 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;width:1024px;height:1024px;overflow:hidden;font-family:"DejaVu Sans",Arial,sans-serif}
+body{background:radial-gradient(circle at 50% 38%,#3b1d6e 0%,#1a0f3d 55%,#0a0620 100%)}
+.ring{position:absolute;inset:28px;border-radius:50%;background:conic-gradient(from 200deg,#ff8fc7,#ffd1e8,#b98cff,#ff8fc7)}
+.inner{position:absolute;inset:42px;border-radius:50%;background:radial-gradient(circle at 50% 35%,#4a2585 0%,#21124a 55%,#0d0826 100%);overflow:hidden}
+.sun{position:absolute;left:292px;top:150px;width:440px;height:440px;border-radius:50%;background:radial-gradient(circle,#ff5f7e 0%,#ff3d6a 60%,#c2185b 100%);box-shadow:0 0 120px #ff3d6a88}
+svg{position:absolute;left:0;top:0}
+.t{position:absolute;width:100%;text-align:center;font-weight:900}
+.t1{top:650px;font-size:118px;letter-spacing:3px;color:#fff;text-shadow:0 6px 0 #c2185b,0 0 40px #ff8fc799}
+.t2{top:790px;font-size:44px;color:#ffd1e8;letter-spacing:14px;padding-left:14px}
+.p{position:absolute;width:26px;height:18px;border-radius:50% 0 50% 0;background:#ffc0dd;opacity:.85}
+</style></head><body>
+<div class="ring"></div><div class="inner"></div><div class="sun"></div>
+<svg width="1024" height="1024" viewBox="0 0 1024 1024">
+ <!-- torii gate silhouette -->
+ <g fill="#0d0826">
+  <path d="M300 300 Q512 250 724 300 L730 330 Q512 285 294 330 Z"/>
+  <rect x="320" y="345" width="384" height="26" rx="6"/>
+  <rect x="372" y="330" width="34" height="290"/>
+  <rect x="618" y="330" width="34" height="290"/>
+  <rect x="496" y="345" width="32" height="60"/>
+ </g>
+ <!-- sensei glasses glint -->
+ <g fill="none" stroke="#ffd1e8" stroke-width="10" opacity=".95">
+  <circle cx="452" cy="470" r="48"/><circle cx="572" cy="470" r="48"/>
+  <path d="M500 470 Q512 455 524 470"/>
+ </g>
+ <path d="M420 445 L440 430" stroke="#fff" stroke-width="8" stroke-linecap="round"/>
+ <path d="M540 445 L560 430" stroke="#fff" stroke-width="8" stroke-linecap="round"/>
+</svg>
+<div class="p" style="left:180px;top:220px;transform:rotate(20deg)"></div>
+<div class="p" style="left:800px;top:280px;transform:rotate(-30deg)"></div>
+<div class="p" style="left:240px;top:560px;transform:rotate(60deg)"></div>
+<div class="p" style="left:770px;top:600px;transform:rotate(10deg)"></div>
+<div class="p" style="left:860px;top:450px;transform:rotate(80deg);width:18px;height:13px"></div>
+<div class="p" style="left:140px;top:420px;transform:rotate(-50deg);width:18px;height:13px"></div>
+<div class="t t1">AniSensei</div><div class="t t2">ANIME KOD</div>
+</body></html>
