@@ -454,8 +454,9 @@ def admin_kb(order_id: int, status: str) -> InlineKeyboardMarkup | None:
             InlineKeyboardButton(text="❌ Rad etish", callback_data=f"no:{order_id}"),
         ]])
     if status == "paid":
-        rows = [[InlineKeyboardButton(text="🎁 Almaz yuborildi (qo'lda)", callback_data=f"done:{order_id}")]]
-        if yp:
+        pack = db.any_pack(o["pack_id"]) if o else None
+        rows = [[InlineKeyboardButton(text="🎁 Yuborildi (qo'lda)", callback_data=f"done:{order_id}")]]
+        if yp and not (pack and pack["game"] and not pack["yupay_sku_id"]):  # hand-only games
             rows.append([InlineKeyboardButton(text="🤖 YuPay orqali yuborish / tekshirish",
                                               callback_data=f"yp:go:{order_id}")])
         if o and o["paid_with"] == "balance":
@@ -1029,6 +1030,41 @@ async def admin_addpack(msg: Message, command: CommandObject):
     await msg.answer(f"✅ Qo'shildi: <code>{pack_id}</code> · {esc(title)} — {som(price)}")
 
 
+@router.message(Command("addgame"))
+async def admin_addgame(msg: Message, command: CommandObject):
+    """/addgame O'yin | Paket nomi | NARX [| So'raladigan maydon]
+
+    A pack for a game YuPay does not sell (e.g. Standoff 2). Orders for it are
+    delivered by hand: the admin gets the order with the player ID and marks it done.
+    """
+    if not is_admin(msg.from_user.id):
+        return
+    parts = [x.strip() for x in (command.args or "").split("|")]
+    try:
+        game, title, price = parts[0], parts[1], int(parts[2].replace(" ", ""))
+        if not game or not title or price <= 0:
+            raise ValueError
+    except (IndexError, ValueError):
+        await msg.answer(
+            "Format: <code>/addgame O'yin | Paket nomi | NARX</code>\n"
+            "Masalan: <code>/addgame Standoff 2 | 100 Gold | 15000</code>\n"
+            "Boshqa maydon so'rash: <code>/addgame Standoff 2 | 100 Gold | 15000 | Player ID</code>")
+        return
+    if game.lower() in ("free fire", "ff"):
+        await msg.answer("Free Fire uchun <code>/addpack</code> dan foydalaning.")
+        return
+    label = parts[3] if len(parts) > 3 and parts[3] else "Player ID"
+    known = next((g for g in db.games() if g.lower() == game.lower()), None)
+    pack_id = db.add_game_pack(known or game, title, price, label)
+    catalog_changed()
+    await msg.answer(
+        f"✅ Qo'shildi: <code>{pack_id}</code> · 🎮 {esc(known or game)} · {esc(title)} — {som(price)}\n"
+        f"Mijozdan so'raladi: {esc(label)}\n\n"
+        "⚠️ Bu paket YuPay'ga ulanmagan: buyurtma kelganda uni o'zingiz yetkazib, "
+        "✅ Bajarildi ni bosasiz.\n"
+        f"Rasm qo'yish: <code>/rasm {esc(known or game)} | https://...png</code>")
+
+
 @router.message(Command("delpack"))
 async def admin_delpack(msg: Message, command: CommandObject):
     if not is_admin(msg.from_user.id):
@@ -1054,6 +1090,7 @@ async def admin_help(msg: Message):
         "/packs — paketlar va narxlar\n"
         "/setprice ID NARX — narxni o'zgartirish\n"
         "/addpack ALMAZ NARX [Nomi] — paket qo'shish\n"
+        "/addgame O'yin | Paket | NARX — YuPay'da yo'q o'yin (qo'lda yetkaziladi)\n"
         "/delpack ID — paketni o'chirish\n\n"
         "🤖 /yupay — YuPay balansi va avtomatik yetkazish\n"
         "🎮 /yupay_import [ustama%] — barcha o'yinlarni qo'shish\n"

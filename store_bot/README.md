@@ -145,6 +145,19 @@ botga qaytaradi va bot odatdagidek davom etadi.
 - YuPay yetkaza olmasa, admin **↩️ Balansga qaytarish** bilan pulni qaytaradi.
 - Admin: `/topups` (kutilayotganlar), `/addbal USER_ID SUMMA` (tuzatish), statistika jami balanslarni ko'rsatadi.
 
+## YuPay'da yo'q o'yinlar (masalan Standoff 2)
+
+`/addgame O'yin | Paket nomi | NARX` — qo'lda yetkaziladigan paket qo'shadi, masalan:
+
+```
+/addgame Standoff 2 | 100 Gold | 15000
+/addgame Standoff 2 | 500 Gold | 65000
+```
+
+Mijoz o'yinni tanlaydi, Player ID kiritadi va to'laydi. Admin buyurtmani oladi,
+goldni o'zi yetkazadi va **🎁 Yuborildi (qo'lda)** ni bosadi. Bunday paketlarga YuPay
+tugmasi chiqmaydi. Rasm: `/rasm Standoff 2 | https://...png`. O'chirish: `/delpack ID`.
+
 ## Every game in the YuPay catalog
 
 `/yupay_import [markup%]` adds every other game YuPay sells (PUBG Mobile, Mobile Legends,

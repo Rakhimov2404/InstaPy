@@ -332,6 +332,20 @@ class DB:
             )
             return cur.lastrowid
 
+    def add_game_pack(self, game: str, title: str, price: int, field_label: str) -> int:
+        """A pack for a game YuPay does not sell: the admin delivers it by hand.
+
+        The customer is asked for one field (player ID by default).
+        """
+        fields = json.dumps([["player_id", field_label]], ensure_ascii=False)
+        with closing(self._conn()) as c, c:
+            cur = c.execute(
+                "INSERT INTO packs (title, diamonds, price, active, game, fields, yupay_field) "
+                "VALUES (?, 0, ?, 1, ?, ?, 'player_id')",
+                (title, price, game, fields),
+            )
+            return cur.lastrowid
+
     def replace_packs(self, packs) -> None:
         """Hide every current pack and insert `packs` (title, diamonds, price)."""
         with closing(self._conn()) as c, c:
