@@ -25,6 +25,7 @@ from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
+    BufferedInputFile,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -1993,6 +1994,7 @@ async def yupay_info(msg: Message):
         "/yupay_skus — YuPay paketlari ro'yxati\n"
         "/yupay_find SO'Z — butun katalogdan qidirish (masalan standoff)\n"
         "/yupay_find all — API bergan barcha brendlar ro'yxati\n"
+        "/yupay_spec — YuPay API hujjatini fayl qilib yuborish\n"
         "/yupay_link PAKET_ID SKU_KOD — qo'lda bog'lash"
     )
 
@@ -2174,6 +2176,29 @@ async def yupay_find(msg: Message, command: CommandObject):
         return
     text = f"🔍 «{esc(q)}» — {len(lines)} ta:\n" + "\n".join(lines[:40])
     await msg.answer(text[:4000])
+
+
+@router.message(Command("yupay_spec"))
+async def yupay_spec(msg: Message):
+    """Send YuPay's own OpenAPI document as a file, so voucher (promo-code) orders can be
+    wired to what the API really returns instead of a guess."""
+    if not is_admin(msg.from_user.id) or not yp:
+        return
+    try:
+        timeout = aiohttp.ClientTimeout(total=30)
+        async with aiohttp.ClientSession(timeout=timeout) as s:
+            async with s.get(yp.base_url + "/merchant/openapi.json",
+                             headers={"Authorization": f"Bearer {yp.api_key}"}) as r:
+                body = await r.read()
+                status = r.status
+    except Exception as e:
+        await msg.answer(f"❌ Hujjatni olib bo'lmadi: {esc(type(e).__name__)}")
+        return
+    if status >= 400 or not body:
+        await msg.answer(f"❌ YuPay HTTP {status} qaytardi.")
+        return
+    await msg.answer_document(BufferedInputFile(body, filename="yupay_openapi.json"),
+                              caption="YuPay API hujjati (kalit yo'q, ulashish xavfsiz).")
 
 
 @router.message(Command("yupay_keys"))
