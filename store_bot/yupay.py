@@ -158,14 +158,44 @@ def game_fields(product: dict) -> list[list[str]]:
     return [[f["key"], field_label(f)] for f in fields]
 
 
-def other_game_skus(catalog: dict, skip_slug: str):
-    """(brand, product, sku) for every fixed SKU outside the brand we already sell."""
+VOUCHER_FIELD = "voucher"  # packs.yupay_field for promo-code SKUs: nothing to fill in
+
+
+def is_voucher_product(product: dict) -> bool:
+    """A product whose order takes no input: YuPay hands back a code instead."""
+    return not any(f.get("required") for f in (product.get("required_fields") or []))
+
+
+def voucher_wanted(brand: dict, words: list[str]) -> bool:
+    """Promo-code brands are imported only when listed in YUPAY_VOUCHERS ("all" = every one)."""
+    if "all" in words:
+        return True
+    name = f"{brand.get('name', '')} {brand.get('slug', '')}".lower()
+    return any(w in name for w in words)
+
+
+def other_game_skus(catalog: dict, skip_slug: str, voucher_words: list[str] | None = None):
+    """(brand, product, sku) for every fixed SKU outside the brand we already sell:
+    games topped up by id, plus promo codes of the brands in voucher_words."""
     for b in catalog.get("brands", []):
         if b.get("slug") == skip_slug:
             continue
         for p, s in fixed_skus(b):
-            if game_fields(p):
+            if game_fields(p) or (is_voucher_product(p) and voucher_wanted(b, voucher_words or [])):
                 yield b, p, s
+
+
+def voucher_codes(order_status: dict) -> list[str]:
+    """The codes of a delivered voucher order (GET /merchant/v1/orders/{id}:
+    delivery.artifact_kind == "voucher_code", artifact.code or artifact.codes)."""
+    d = order_status.get("delivery") or {}
+    if d.get("artifact_kind") != "voucher_code":
+        return []
+    a = d.get("artifact") or {}
+    raw = a.get("codes") if a.get("codes") else [a.get("code")]
+    if not isinstance(raw, list):
+        raw = [raw]
+    return [str(c).strip() for c in raw if isinstance(c, (str, int)) and str(c).strip()]
 
 
 _IMG_WORDS = ("image", "img", "icon", "logo", "cover", "banner", "picture", "thumb", "avatar",

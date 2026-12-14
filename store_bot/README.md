@@ -145,6 +145,21 @@ botga qaytaradi va bot odatdagidek davom etadi.
 - YuPay yetkaza olmasa, admin **↩️ Balansga qaytarish** bilan pulni qaytaradi.
 - Admin: `/topups` (kutilayotganlar), `/addbal USER_ID SUMMA` (tuzatish), statistika jami balanslarni ko'rsatadi.
 
+## Promokod bilan sotiladigan o'yinlar (Standoff 2)
+
+YuPay ba'zi o'yinlarni ID orqali emas, **promokod** bilan sotadi (Standoff 2 Gold).
+Bunday paketda mijoz hech narsa kiritmaydi: to'lovdan keyin bot YuPay'dan kod sotib
+oladi va YuPay «yetkazildi» deb javob berib, javobda kod bo'lgandagina uni mijozga
+yuboradi. Kod «Buyurtmalarim» bo'limida va admin kartasida saqlanadi.
+
+Qaysi brendlarning promokodlari import qilinishi `.env` da:
+
+```
+YUPAY_VOUCHERS=standoff          # vergul bilan bir nechta so'z; all = hammasi
+```
+
+Keyin `/yupay_import`. Tekshirish: `/yupay_find standoff`.
+
 ## YuPay'da yo'q o'yinlar (masalan Standoff 2)
 
 `/addgame O'yin | Paket nomi | NARX` — qo'lda yetkaziladigan paket qo'shadi, masalan:

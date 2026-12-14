@@ -767,6 +767,10 @@
     ffbox.style.display = fs ? "none" : "";
     xbox.innerHTML = "";
     if (!fs) return;
+    if (!fs.length) {  // a promo-code pack: nothing to fill in
+      xbox.appendChild(el("div", "hint", "🎟 ID kerak emas — promokod to'lovdan keyin Telegram chatga yuboriladi"));
+      return;
+    }
     fs.forEach(function (f, i) {
       var id = "xf" + i, lab = el("label", null, (i ? "" : gameIcon(GAMES[game]) + " ") + f[1]);
       lab.htmlFor = id;
@@ -879,10 +883,10 @@
     var o = { pack_id: selected.id, title: selected.title, ff_id: input.value };
     if (game !== -1) {
       o.f = {}; selected.fields.forEach(function (f) { o.f[f[0]] = xvals[f[0]] || ""; });
-      o.ff_id = o.f[selected.fields[0][0]];
+      o.ff_id = selected.fields.length ? o.f[selected.fields[0][0]] : "promokod";
     }
     if (canPayBalance()) o.pay = "balance";
-    saveId(currentId());
+    if (game === -1 || selected.fields.length) saveId(currentId());
     send(o);
   }
   function submit() {

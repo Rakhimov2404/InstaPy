@@ -41,8 +41,9 @@ import aiohttp
 
 from db import DB, STATUS_LABELS, TOPUP_LABELS
 import sms_pay
-from yupay import (Yupay, YupayError, brand_hero, brand_image, fixed_skus, game_fields,
-                   match_key, other_game_skus, pick_brand, player_field, sku_image)
+from yupay import (VOUCHER_FIELD, Yupay, YupayError, brand_hero, brand_image, fixed_skus,
+                   game_fields, match_key, other_game_skus, pick_brand,
+                   player_field, sku_image, voucher_codes, voucher_wanted)
 
 load_dotenv()
 
@@ -65,6 +66,9 @@ YUPAY_POLL_MINUTES = int(os.environ.get("YUPAY_POLL_MINUTES", "45"))
 # Pricing for games imported from YuPay: cost in $ x rate x (1 + markup), rounded up to 500.
 USD_RATE = float(os.environ.get("USD_RATE", "12180"))
 MARKUP_PCT = float(os.environ.get("MARKUP_PCT", "15"))
+# Promo-code (voucher) brands /yupay_import adds, by words in the name; "all" = every one.
+YUPAY_VOUCHERS = [w.strip().lower() for w in
+                  os.environ.get("YUPAY_VOUCHERS", "standoff").split(",") if w.strip()]
 
 # Automatic card payments from the bank's SMS (sms_pay.py, sms_feed.sh).
 SMS_AUTO = os.environ.get("SMS_AUTO", "").strip().lower() in ("1", "true", "yes", "on")
@@ -489,11 +493,24 @@ def order_ids_text(o) -> str:
     name = f" ({esc(o['player_name'])})" if o["player_name"] else ""
     if not (pack and pack["game"]):
         return f"🎮 Free Fire ID: <code>{esc(o['ff_id'])}</code>{name}"
+    if is_voucher(pack):
+        codes = json.loads(o["codes"]) if o["codes"] else []
+        return (f"🎮 {esc(pack['game'])} · 🎟 Promokod"
+                + (": " + ", ".join(f"<code>{esc(c)}</code>" for c in codes) if codes
+                   else " (to'lovdan keyin yuboriladi)"))
     extra = json.loads(o["extra"]) if o["extra"] else {}
     labels = dict(json.loads(pack["fields"] or "[]"))
     vals = extra or {pack["yupay_field"] or "id": o["ff_id"]}
     parts = [f"{esc(labels.get(k, k))}: <code>{esc(v)}</code>" for k, v in vals.items()]
     return f"🎮 {esc(pack['game'])} · " + " · ".join(parts) + name
+
+
+VOUCHER_ID = "promokod"  # orders.ff_id of a promo-code order (there is no player id)
+
+
+def is_voucher(pack) -> bool:
+    """A promo-code pack: the customer fills in nothing and gets a code in the chat."""
+    return bool(pack and pack["game"] and pack["yupay_field"] == VOUCHER_FIELD)
 
 
 def pack_fields(pack) -> list:
@@ -572,6 +589,8 @@ async def my_orders(msg: Message):
         return
     lines = [
         f"#{o['id']} · {esc(o['pack_title'])} · {som(o['price'])}\n   {STATUS_LABELS[o['status']]}"
+        + ("".join(f"\n   🎟 <code>{esc(c)}</code>" for c in json.loads(o["codes"]))
+           if o["codes"] else "")
         for o in rows
     ]
     await msg.answer("📦 <b>Buyurtmalaringiz:</b>\n\n" + "\n\n".join(lines)
@@ -592,12 +611,15 @@ async def pick_pack(cb: CallbackQuery, state: FSMContext):
         return
     await state.set_state(Buy.ff_id)
     await state.update_data(pack_id=pack["id"])
+    await cb.answer()
+    if is_voucher(pack):  # nothing to ask: go straight to payment
+        await process_ff_id(cb.message, state, pack["id"], VOUCHER_ID, user=cb.from_user)
+        return
     fields = pack_fields(pack)
     ask = ("🎮 Free Fire <b>ID</b> raqamingizni yuboring (profilingizdagi raqam):" if not fields
            else "Yuboring (bo'sh joy bilan ajratib): " + ", ".join(f"<b>{esc(f[1])}</b>" for f in fields))
     await cb.message.answer(f"Tanlandi: <b>{esc(pack['title'])}</b> — {som(pack['price'])}\n\n" + ask,
                             reply_markup=CANCEL_KB)
-    await cb.answer()
 
 
 @router.message(Buy.ff_id)
@@ -636,7 +658,7 @@ async def from_webapp(msg: Message, state: FSMContext):
             db.touch_user(msg.from_user.id, msg.from_user.username)
             await ask_topup_receipt(msg, state, int(d.get("amount") or 0))
             return
-        pack_id, ff_id = int(d.get("pack_id") or 0), str(d["ff_id"]).strip()
+        pack_id, ff_id = int(d.get("pack_id") or 0), str(d.get("ff_id") or "").strip()
         extra = {str(k): str(v).strip() for k, v in (d.get("f") or {}).items()} or None
     except (ValueError, KeyError, TypeError):
         await msg.answer("Buyurtma ma'lumoti noto'g'ri. Qaytadan urinib ko'ring.")
@@ -657,20 +679,24 @@ async def from_webapp(msg: Message, state: FSMContext):
 
 
 async def process_ff_id(msg: Message, state: FSMContext, pack_id: int, ff_id: str,
-                        auto_balance: bool = False, extra: dict | None = None):
+                        auto_balance: bool = False, extra: dict | None = None, user=None):
+    user = user or msg.from_user  # from a button press msg is the bot's own message
     pack = db.pack(pack_id)
     if not pack:
         await state.clear()
-        await msg.answer("Paket topilmadi, qaytadan tanlang.", reply_markup=main_kb(msg.from_user.id))
+        await msg.answer("Paket topilmadi, qaytadan tanlang.", reply_markup=main_kb(user.id))
         return
     fields = pack_fields(pack)
-    if fields:
+    voucher = is_voucher(pack)
+    if voucher:
+        ff_id, extra = VOUCHER_ID, None
+    elif fields:
         given = extra if extra is not None else {fields[0][0]: ff_id}
         extra = {f[0]: str(given.get(f[0], "")).strip() for f in fields}
         missing = [f[1] for f in fields if not extra[f[0]] or len(extra[f[0]]) > 64]
         if missing:
             await msg.answer("❌ To'ldirilmagan: " + ", ".join(esc(m) for m in missing)
-                             + ". Do'konni qayta oching.", reply_markup=main_kb(msg.from_user.id))
+                             + ". Do'konni qayta oching.", reply_markup=main_kb(user.id))
             await state.clear()
             return
         ff_id = extra[fields[0][0]]
@@ -682,7 +708,7 @@ async def process_ff_id(msg: Message, state: FSMContext, pack_id: int, ff_id: st
         extra = None
     player_name = None
     # The checker takes one id; skip it for games that need more (e.g. id + server).
-    if yp and pack["yupay_brand"] and len(fields) <= 1:
+    if yp and pack["yupay_brand"] and len(fields) <= 1 and not voucher:
         try:
             await msg.bot.send_chat_action(msg.chat.id, "typing")
         except Exception:
@@ -701,26 +727,27 @@ async def process_ff_id(msg: Message, state: FSMContext, pack_id: int, ff_id: st
                 await msg.answer(f"❌ Bunday {game} ID topilmadi. Tekshirib, qaytadan yuboring:")
             if fields:  # came from the Mini App form: start over there
                 await state.clear()
-                await msg.answer("Do'konni qayta oching 👇", reply_markup=main_kb(msg.from_user.id))
+                await msg.answer("Do'konni qayta oching 👇", reply_markup=main_kb(user.id))
             return
         if v.get("status") == "valid":
             player_name = v.get("name")
     await state.update_data(ff_id=ff_id, player_name=player_name,
                             extra=json.dumps(extra, ensure_ascii=False) if extra else None)
     await state.set_state(Buy.receipt)
-    bal = db.balance(msg.from_user.id)
+    bal = db.balance(user.id)
     if auto_balance and bal >= pack["price"]:
-        await pay_with_balance(msg.bot, msg.from_user, msg.chat.id, state)
+        await pay_with_balance(msg.bot, user, msg.chat.id, state)
         return
     head = (
         f"🧾 <b>Buyurtma:</b> {esc(pack['title'])}\n"
-        + (" · ".join(f"{esc(f[1])}: <code>{esc(extra[f[0]])}</code>" for f in fields) if fields
+        + ("🎟 Promokod to'lovdan keyin shu chatga yuboriladi — ID kerak emas." if voucher
+           else " · ".join(f"{esc(f[1])}: <code>{esc(extra[f[0]])}</code>" for f in fields) if fields
            else f"🎮 ID: <code>{esc(ff_id)}</code>")
         + (f"\n👤 Akkaunt: <b>{esc(player_name)}</b>" if player_name else "") + "\n"
         f"💰 Narxi: <b>{som(pack['price'])}</b>\n"
         f"👛 Balansingiz: {som(bal)}\n\n"
     )
-    pay_amount = await reserve_payment(msg.from_user, state, "order", pack["price"], {
+    pay_amount = await reserve_payment(user, state, "order", pack["price"], {
         "pack_id": pack["id"], "pack_title": pack["title"], "ff_id": ff_id,
         "player_name": player_name,
         "extra": json.dumps(extra, ensure_ascii=False) if extra else None})
@@ -936,7 +963,11 @@ async def reject(cb: CallbackQuery, bot: Bot):
 
 @router.callback_query(F.data.startswith("done:"))
 async def delivered(cb: CallbackQuery, bot: Bot):
+    o = db.order(int(cb.data.split(":")[1]))
+    voucher = is_voucher(db.any_pack(o["pack_id"])) if o else False
     await _change(cb, bot, "done", ("paid",),
+                  "🎟 Buyurtma #{id} bajarildi — promokodni admin shu chatga yuboradi."
+                  if voucher else
                   "🎁 Buyurtma #{id} akkauntingizga yuborildi! Xaridingiz uchun rahmat 💎")
 
 
@@ -1851,7 +1882,8 @@ async def _deliver(bot: Bot, order_id: int):
         if o["yupay_state"] != "sent":
             db.set_yupay(order_id, "sending", attempt)
             try:
-                data = (json.loads(o["extra"]) if o["extra"]
+                data = ({} if is_voucher(pack)  # a promo code takes no input
+                        else json.loads(o["extra"]) if o["extra"]
                         else {pack["yupay_field"]: o["ff_id"]})
                 await yp.place_order(moid, pack["yupay_sku_id"], pack["yupay_price"], data)
             except YupayError as e:
@@ -1908,6 +1940,9 @@ async def _deliver(bot: Bot, order_id: int):
                 continue
             status = st.get("status")
             reason = st.get("failure_reason")
+            if status == "delivered" and is_voucher(pack):
+                await _deliver_codes(bot, o, st)
+                return
             if status == "delivered":
                 db.set_yupay(order_id, "delivered")
                 if db.set_status(order_id, "done", ("paid",)):
@@ -1944,6 +1979,41 @@ async def _deliver(bot: Bot, order_id: int):
     except Exception:
         logging.exception("YuPay delivery #%s crashed", order_id)
         await notify_admins(bot, f"⚠️ #{order_id}: YuPay jarayonida kutilmagan xato.", order_id)
+
+
+async def _deliver_codes(bot: Bot, o, st: dict):
+    """A promo-code order YuPay reports delivered: hand the code to the customer.
+
+    The code comes only from delivery.artifact of GET /orders/{id}. Without one the
+    order is NOT marked done: the admin is told to look in the YuPay cabinet.
+    """
+    order_id = o["id"]
+    db.set_yupay(order_id, "delivered")
+    codes = voucher_codes(st)
+    if not codes:
+        await notify_admins(bot, (
+            f"⚠️ #{order_id}: YuPay «yetkazildi» dedi, lekin javobda promokod yo'q. "
+            f"YuPay kabinetida buyurtma {esc(st.get('order_id', ''))} ni ochib, kodni mijozga "
+            "o'zingiz yuboring va «Yuborildi»ni bosing."), order_id)
+        return
+    db.set_codes(order_id, codes)
+    if db.set_status(order_id, "done", ("paid",)):
+        lines = "\n".join(f"<code>{esc(c)}</code>" for c in codes)
+        try:
+            await bot.send_message(o["user_id"], (
+                f"🎟 Buyurtma #{order_id} ({esc(o['pack_title'])}) tayyor!\n\n"
+                f"Promokod{'lar' if len(codes) > 1 else ''}:\n{lines}\n\n"
+                "Kodni bosib nusxalang va o'yindagi promokod bo'limida faollashtiring.\n"
+                "⚠️ Kodni hech kimga bermang — u bir marta ishlaydi.\n"
+                f"Kod «{BTN_ORDERS}» bo'limida ham saqlanadi."))
+        except Exception as e:
+            logging.warning("Could not send codes to user %s: %s", o["user_id"], e)
+            await notify_admins(bot, f"⚠️ #{order_id}: promokodni mijozga yuborib bo'lmadi "
+                                     "(botni bloklagan bo'lishi mumkin). Kod buyurtma kartasida.",
+                                order_id)
+    await notify_admins(bot, (
+        f"✅ #{order_id}: YuPay promokod berdi ({esc(o['pack_title'])}, "
+        f"${st.get('price_usd', '?')}), mijozga yuborildi."))
 
 
 @router.callback_query(F.data.startswith("yp:go:"))
@@ -2075,14 +2145,15 @@ async def yupay_import(msg: Message, command: CommandObject):
                 db.set_sku_image(s["sku_id"], sku_image(s))
     pictured = set()
     with db.batch():  # one transaction: thousands of packs in seconds, not minutes
-        for brand, prod, sku in other_game_skus(cat, ff["slug"] if ff else ""):
+        for brand, prod, sku in other_game_skus(cat, ff["slug"] if ff else "", YUPAY_VOUCHERS):
             fields = game_fields(prod)
+            field = fields[0][0] if fields else VOUCHER_FIELD  # no fields: a promo code
             game = brand["name"]
             # The Mini App groups a game's packs into tabs by product ("UC", "Packs", ...).
             product = (prod.get("name") or "")[:24] if len(brand.get("products", [])) > 1 else ""
             res = db.import_sku(sku["sku_id"], sku["name"][:80], auto_price(sku["price_usd"], markup),
                                 sku["price_usd"], brand["slug"], game,
-                                json.dumps(fields, ensure_ascii=False), fields[0][0],
+                                json.dumps(fields, ensure_ascii=False), field,
                                 sku["name"], reprice, product)
             seen.add(sku["sku_id"])
             if sku_image(sku):
@@ -2165,9 +2236,14 @@ async def yupay_find(msg: Message, command: CommandObject):
                 if not (p_hit or hit(s.get("name"))):
                     continue
                 kind = s.get("kind") or "?"
-                why = ("" if kind == "fixed" and s.get("price_usd") and fields
-                       else " ⚠️ import qilinmaydi: " + ("ID maydoni yo'q (kod/vaucher)" if not fields
-                                                        else f"turi {kind}"))
+                if not (kind == "fixed" and s.get("price_usd")):
+                    why = f" ⚠️ import qilinmaydi: turi {kind}"
+                elif fields:
+                    why = ""
+                elif voucher_wanted(b, YUPAY_VOUCHERS):
+                    why = " 🎟 promokod (import qilinadi)"
+                else:
+                    why = " 🎟 promokod — import uchun .env: YUPAY_VOUCHERS"
                 lines.append(f"• {esc(b.get('name'))} › {esc(p.get('name'))} › {esc(s.get('name'))}"
                              f" — ${esc(s.get('price_usd'))} [{esc(kind)}]"
                              f" maydon: {esc(', '.join(fields) or '—')}{why}")

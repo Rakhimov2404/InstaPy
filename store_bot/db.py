@@ -117,6 +117,7 @@ class DB:
                 ("orders", "yupay_attempt", "INTEGER NOT NULL DEFAULT 0"),
                 ("orders", "player_name", "TEXT"),
                 ("orders", "paid_with", "TEXT NOT NULL DEFAULT 'card'"),
+                ("orders", "codes", "TEXT"),      # JSON list: promo codes YuPay delivered
             ]:
                 cols = [r[1] for r in c.execute(f"PRAGMA table_info({table})")]
                 if col not in cols:
@@ -409,6 +410,11 @@ class DB:
             else:
                 c.execute("UPDATE orders SET yupay_state = ?, yupay_attempt = ? WHERE id = ?",
                           (state, attempt, order_id))
+
+    def set_codes(self, order_id: int, codes: list[str]) -> None:
+        with closing(self._conn()) as c, c:
+            c.execute("UPDATE orders SET codes = ? WHERE id = ?",
+                      (json.dumps(codes, ensure_ascii=False), order_id))
 
     def yupay_inflight(self):
         with closing(self._conn()) as c:
