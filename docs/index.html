@@ -402,7 +402,7 @@
       <div class="hint" id="cardowner"></div>
       <div class="hint">Tugmani bosgach bot sizdan <b>chek rasmini</b> so'raydi. Tekshirilgach summa balansga tushadi.</div>
     </div>
-    <h2>🧾 To'ldirishlar</h2>
+    <h2>💳 To'lovlar tarixi</h2>
     <div id="topups"></div>
   </section>
 
@@ -931,13 +931,27 @@
   };
   var TS = { pending: "⏳ Tekshirilmoqda", approved: "✅ Tushdi", rejected: "❌ Rad etildi" };
   var TC = { pending: "pending", approved: "done", rejected: "rejected" };
+  var OS = { pending: "⏳ Tekshirilmoqda", paid: "🚀 Yuborilmoqda", done: "✅ To'landi", rejected: "❌ Rad etildi" };
+  var MI = { balance: "💰", stars: "⭐", card: "💳" };
+  /* payment history = card top-ups + paid orders, newest first (data only in this app) */
+  var hist = [];
+  (data.t || []).forEach(function (t) {
+    hist.push({ ts: t[3], title: "#" + t[0] + " · Balansni to'ldirish", amount: "+" + som(t[1]),
+                st: TS[t[2]] || t[2], cls: TC[t[2]] || "", icon: "💳" });
+  });
+  (data.o || []).forEach(function (o) {
+    hist.push({ ts: o[4], title: "#" + o[0] + " · " + o[1], amount: "−" + som(o[2]),
+                st: OS[o[3]] || o[3], cls: o[3], icon: MI[o[5]] || "💳" });
+  });
+  hist.sort(function (a, b) { return (b.ts || 0) - (a.ts || 0); });
   var tbox = document.getElementById("topups");
-  if (!data.t || !data.t.length) tbox.appendChild(el("div", "empty", "Hali to'ldirishlar yo'q"));
-  else data.t.forEach(function (t) {
+  if (!hist.length) tbox.appendChild(el("div", "empty", "Hali to'lovlar yo'q"));
+  else hist.forEach(function (h) {
     var row = el("div", "order"), l = el("div");
-    l.appendChild(el("div", "t", "#" + t[0] + " · +" + som(t[1])));
-    l.appendChild(el("div", "m", new Date(t[3] * 1000).toLocaleString("uz-UZ").slice(0, 17)));
-    row.appendChild(l); row.appendChild(el("span", "pill " + (TC[t[2]] || ""), TS[t[2]] || t[2]));
+    l.appendChild(el("div", "t", h.icon + " " + h.title));
+    var d = h.ts ? new Date(h.ts * 1000) : null;
+    l.appendChild(el("div", "m", h.amount + (d ? " · " + d.toLocaleDateString("uz-UZ") + " " + d.toTimeString().slice(0, 5) : "")));
+    row.appendChild(l); row.appendChild(el("span", "pill " + h.cls, h.st));
     tbox.appendChild(row);
   });
 

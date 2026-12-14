@@ -111,13 +111,11 @@ BTN_CANCEL = "❌ Bekor qilish"
 BTN_BALANCE = "💰 Balans"
 MIN_TOPUP = int(os.environ.get("MIN_TOPUP", "5000"))
 BTN_ADMIN = "🛠 Admin panel"
-BTN_HISTORY = "💳 To'lovlar tarixi"
 
 _MAIN_ROWS = [
     [KeyboardButton(text=BTN_BUY)],
     [KeyboardButton(text=BTN_BALANCE), KeyboardButton(text=BTN_ORDERS)],
     [KeyboardButton(text=BTN_PRICES), KeyboardButton(text=BTN_HELP)],
-    [KeyboardButton(text=BTN_HISTORY)],
 ]
 MAIN_KB = ReplyKeyboardMarkup(keyboard=_MAIN_ROWS, resize_keyboard=True)
 ADMIN_MAIN_KB = ReplyKeyboardMarkup(
@@ -436,7 +434,6 @@ def main_kb(user_id: int, game: str | None = None) -> ReplyKeyboardMarkup:
             # One button: the game's store. Free Fire / other games are picked inside it.
             rows = [[KeyboardButton(text=f"🛍 {game}"[:40],
                                     web_app=WebAppInfo(url=webapp_url(user_id, game)))]]
-        rows = rows + [[KeyboardButton(text=BTN_HISTORY)]]
     if is_admin(user_id):
         rows = rows + [[KeyboardButton(text=BTN_ADMIN)]]
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
@@ -1447,17 +1444,12 @@ def balance_text(user_id: int) -> str:
     lines = [f"👛 <b>Balansingiz: {som(db.balance(user_id))}</b>\n",
              "Balansni to'ldirib, keyin istalgan paketni bir bosishda sotib olasiz — "
              "chek kutilmaydi, almaz darhol yuboriladi ⚡"]
-    tops = db.user_topups(user_id, 3)
-    if tops:
-        lines.append("\n<b>Oxirgi to'ldirishlar:</b>")
-        lines += [f"#{t['id']} · {som(t['amount'])} · {TOPUP_LABELS.get(t['status'], t['status'])}"
-                  for t in tops]
+    lines.append("\n💳 To'lovlar tarixi do'kon ilovasida: «🛍 Do'konni ochish» → Balans.")
     return "\n".join(lines)
 
 
 BAL_KB = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="➕ Hisobni to'ldirish", callback_data="bal:top")],
-    [InlineKeyboardButton(text="📜 Hisob tarixi", callback_data="bal:hist")],
 ])
 AMOUNTS = [20000, 50000, 100000, 200000, 500000]
 
@@ -1468,24 +1460,6 @@ async def balance_menu(msg: Message, state: FSMContext):
     await state.clear()
     db.touch_user(msg.from_user.id, msg.from_user.username)
     await msg.answer(balance_text(msg.from_user.id), reply_markup=BAL_KB)
-
-
-@router.callback_query(F.data == "bal:hist")
-async def balance_history(cb: CallbackQuery):
-    kinds = {"topup": "➕ To'ldirish", "order": "🛒 Xarid", "refund": "↩️ Qaytarildi",
-             "admin": "✍️ Tuzatish"}
-    rows = db.user_ledger(cb.from_user.id, 10)
-    if not rows:
-        await cb.answer("Hali harakatlar yo'q", show_alert=True)
-        return
-    text = "📜 <b>Hisob tarixi</b> (oxirgi 10 ta)\n\n" + "\n".join(
-        f"{kinds.get(r['kind'], r['kind'])}"
-        + (f" #{r['ref']}" if r["ref"] else "")
-        + f": <b>{'+' if r['amount'] > 0 else ''}{som(r['amount'])}</b>"
-        + f" · {time.strftime('%d.%m %H:%M', time.localtime(r['created_at']))}"
-        for r in rows)
-    await cb.message.answer(text + f"\n\n👛 Balans: <b>{som(db.balance(cb.from_user.id))}</b>")
-    await cb.answer()
 
 
 @router.callback_query(F.data == "bal:top")
@@ -1896,31 +1870,6 @@ async def admin_setstars(msg: Message, command: CommandObject):
     p = db.any_pack(pack_id)
     await msg.answer(f"✅ {esc(p['title'])}: {stars_price(p) or '—'} ⭐"
                      + (" (avtomatik)" if not stars else ""))
-
-
-@router.message(F.text == BTN_HISTORY)
-@router.message(Command("tolovlar"))
-async def payment_history(msg: Message):
-    rows = db.user_payments(msg.from_user.id)
-    if not rows:
-        await msg.answer("Hali to'lovlar yo'q.")
-        return
-    method = {"card": "💳 karta", "balance": "💰 balans", "stars": "⭐ Stars"}
-    lines = []
-    for r in rows:
-        when = time.strftime("%d.%m %H:%M", time.localtime(r["created_at"]))
-        amount = f"{r['amount']} ⭐" if r["kind"] == "stars" else som(r["amount"])
-        if r["kind"] == "topup":
-            st = TOPUP_LABELS.get(r["status"], r["status"])
-        elif r["kind"] == "stars":
-            st = {"paid": "✅ To'landi", "refunding": "⏳ Qaytarilmoqda",
-                  "refunded": "↩️ Qaytarildi"}.get(r["status"], r["status"])
-        else:
-            st = STATUS_LABELS.get(r["status"], r["status"])
-        ref = f"#{r['id']} · " if r["id"] else ""
-        lines.append(f"{when} · {ref}{esc(r['title'][:30])}\n   {amount} · "
-                     f"{method.get(r['method'], r['method'])} · {st}")
-    await msg.answer("💳 <b>To'lovlar tarixi</b>\n\n" + "\n\n".join(lines))
 
 
 async def backup_loop():

@@ -117,7 +117,7 @@ Admin:
 - "↩️ Stars'ni qaytarish" tugmasi (`refundStarPayment`) — faqat yetkazilmagan buyurtmaga;
 - `/stats` — kunlik va oylik savdo, karta, balans va Stars bo'yicha.
 
-Mijoz: "💳 To'lovlar tarixi" tugmasi yoki `/tolovlar`.
+Mijoz to'lovlar tarixini faqat do'kon ilovasida ko'radi (Balans bo'limi → "💳 To'lovlar tarixi"); botda alohida tugma yo'q.
 
 Stars'ni pulga aylantirish (Fragment, TON) va uning shartlari: @BotFather → botingiz →
 Balance. Kurs va kutish muddatini o'sha yerdan tekshiring.
