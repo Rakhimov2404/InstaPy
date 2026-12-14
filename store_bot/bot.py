@@ -983,6 +983,77 @@ async def admin_orders(msg: Message):
         await msg.answer(order_text(o), reply_markup=admin_kb(o["id"], o["status"]))
 
 
+def profit_rows(since: int = 0):
+    """Delivered orders with their pack's YuPay cost (NULL for hand-delivered packs)."""
+    return db.done_orders_with_cost(since)
+
+
+def profit_block(name: str, since: int) -> str:
+    rows = profit_rows(since)
+    known = [r for r in rows if r["yupay_price"]]
+    revenue = sum(r["price"] for r in rows)
+    cost = sum(float(r["yupay_price"]) * USD_RATE for r in known)
+    profit = sum(r["price"] for r in known) - cost
+    pct = f" ({profit / cost * 100:.0f}%)" if cost else ""
+    games: dict = {}
+    for r in known:
+        g = games.setdefault(r["game"] or "Free Fire", [0, 0.0])
+        g[0] += 1
+        g[1] += r["price"] - float(r["yupay_price"]) * USD_RATE
+    top = sorted(games.items(), key=lambda kv: -kv[1][1])[:5]
+    return (f"<b>{name}</b>\n"
+            f"📦 Yetkazilgan: {len(rows)} ta\n"
+            f"💵 Tushum: {som(revenue)}\n"
+            f"🏷 YuPay xarajati: {som(round(cost))}\n"
+            f"💰 <b>Foyda: {som(round(profit))}</b>{pct}"
+            + (f"\n⚠️ {len(rows) - len(known)} ta qo'lda yetkazilgan buyurtmaning tannarxi "
+               "noma'lum — foydaga kiritilmadi" if len(known) < len(rows) else "")
+            + "".join(f"\n   • {esc(g)}: {n} ta → {som(round(v))}" for g, (n, v) in top))
+
+
+@router.message(Command("foyda"))
+async def foyda(msg: Message, command: CommandObject):
+    """/foyda — profit today / this month / all time.
+    /foyda O'YIN — how much each pack of a game earns at today's price and cost."""
+    if not is_admin(msg.from_user.id):
+        return
+    q = (command.args or "").strip()
+    if q:
+        name = next((g for g in db.games() if g.lower() == q.lower()), None)
+        name = name or next((g for g in db.games() if q.lower() in g.lower()), None)
+        packs = db.packs(name) if name else (db.packs(None) if q.lower() in ("ff", "free fire") else [])
+        if not packs:
+            await msg.answer(f"«{esc(q)}» topilmadi. Masalan: <code>/foyda Standoff</code>")
+            return
+        lines = []
+        for p in packs:
+            if not p["yupay_price"]:
+                lines.append(f"• <code>{p['id']}</code> {esc(p['title'])}: {som(p['price'])} "
+                             "— tannarx noma'lum (qo'lda)")
+                continue
+            cost = float(p["yupay_price"]) * USD_RATE
+            gain = p["price"] - cost
+            mark = "🟢" if gain > 0 else "🔴"
+            lines.append(f"{mark} <code>{p['id']}</code> {esc(p['title'])}: {som(p['price'])} − "
+                         f"{som(round(cost))} = <b>{som(round(gain))}</b> ({gain / cost * 100:.0f}%)")
+        text = (f"💰 <b>{esc(name or 'Free Fire')}</b> — har bir sotuvdan foyda\n"
+                f"(narx − YuPay tannarxi × {USD_RATE:g})\n\n" + "\n".join(lines)
+                + "\n\nNarxni o'zgartirish: <code>/setprice ID NARX</code>")
+        for i in range(0, len(text), 4000):
+            await msg.answer(text[i:i + 4000])
+        return
+    now = time.time()
+    lt = time.localtime(now)
+    day0 = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)))
+    mon0 = int(time.mktime((lt.tm_year, lt.tm_mon, 1, 0, 0, 0, 0, 0, -1)))
+    await msg.answer(
+        "📊 <b>Foyda hisoboti</b>\n\n" + profit_block("Bugun", day0) + "\n\n"
+        + profit_block("Shu oy", mon0) + "\n\n" + profit_block("Hammasi", 0)
+        + f"\n\nℹ️ Tannarx = paketning hozirgi YuPay narxi × {USD_RATE:g} so'm "
+          "(.env: USD_RATE). Bekor qilingan/qaytarilgan buyurtmalar kirmaydi.\n"
+          "Paketlar bo'yicha: <code>/foyda Standoff</code>, <code>/foyda ff</code>")
+
+
 @router.message(Command("stats"))
 async def admin_stats(msg: Message):
     if not is_admin(msg.from_user.id):
@@ -1119,6 +1190,7 @@ async def admin_help(msg: Message):
         "(qulayroq: pastdagi «🛠 Admin panel» tugmasi)\n\n"
         "/orders — ochiq buyurtmalar\n"
         "/stats — savdo statistikasi\n"
+        "/foyda — foyda hisoboti; /foyda O'YIN — har paketdan foyda\n"
         "/packs — paketlar va narxlar\n"
         "/setprice ID NARX — narxni o'zgartirish\n"
         "/addpack ALMAZ NARX [Nomi] — paket qo'shish\n"

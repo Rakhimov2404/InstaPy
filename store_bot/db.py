@@ -411,6 +411,14 @@ class DB:
                 c.execute("UPDATE orders SET yupay_state = ?, yupay_attempt = ? WHERE id = ?",
                           (state, attempt, order_id))
 
+    def done_orders_with_cost(self, since: int = 0):
+        """Delivered orders with their pack's YuPay cost (NULL for hand-delivered packs)."""
+        with closing(self._conn()) as c:
+            return c.execute(
+                "SELECT o.price, p.yupay_price, p.game FROM orders o "
+                "LEFT JOIN packs p ON p.id = o.pack_id "
+                "WHERE o.status = 'done' AND o.created_at >= ?", (since,)).fetchall()
+
     def set_codes(self, order_id: int, codes: list[str]) -> None:
         with closing(self._conn()) as c, c:
             c.execute("UPDATE orders SET codes = ? WHERE id = ?",
