@@ -1991,6 +1991,7 @@ async def yupay_info(msg: Message):
         "/yupay_sync — paketlarni YuPay bilan bog'lash va narxlarni yangilash\n"
         "/yupay_import [ustama%] — YuPay'dagi BARCHA o'yinlarni do'konga qo'shish\n"
         "/yupay_skus — YuPay paketlari ro'yxati\n"
+        "/yupay_find SO'Z — butun katalogdan qidirish (masalan standoff)\n"
         "/yupay_link PAKET_ID SKU_KOD — qo'lda bog'lash"
     )
 
@@ -2121,6 +2122,44 @@ async def catalog_cmd(msg: Message):
     await msg.answer(f"🗂 Katalog: <b>{esc(status)}</b>\nSaytdagi versiya: {live}\n"
                      "Mijozlar do'konni qayta ochganda barcha o'yinlar bitta ilovada ko'rinadi."
                      + (f"\n⚠️ {esc(CATALOG['error'])}" if CATALOG["error"] else ""))
+
+
+@router.message(Command("yupay_find"))
+async def yupay_find(msg: Message, command: CommandObject):
+    """/yupay_find standoff — search the WHOLE YuPay catalog, including what
+    /yupay_import skips (codes/vouchers, variable prices, products without a player field)."""
+    if not is_admin(msg.from_user.id) or not yp:
+        return
+    q = (command.args or "").strip().lower()
+    if len(q) < 2:
+        await msg.answer("Format: <code>/yupay_find standoff</code>")
+        return
+    try:
+        cat = await yp.catalog()
+    except Exception as e:
+        await msg.answer(f"❌ Katalogni olib bo'lmadi: {esc(e)}")
+        return
+    lines = []
+    for b in cat.get("brands", []):
+        b_hit = q in f"{b.get('name', '')} {b.get('slug', '')}".lower()
+        for p in b.get("products", []):
+            p_hit = b_hit or q in (p.get("name") or "").lower()
+            fields = [f.get("key") for f in (p.get("required_fields") or []) if f.get("required")]
+            for s in p.get("skus", []):
+                if not (p_hit or q in (s.get("name") or "").lower()):
+                    continue
+                kind = s.get("kind") or "?"
+                why = ("" if kind == "fixed" and s.get("price_usd") and fields
+                       else " ⚠️ import qilinmaydi: " + ("ID maydoni yo'q (kod/vaucher)" if not fields
+                                                        else f"turi {kind}"))
+                lines.append(f"• {esc(b.get('name'))} › {esc(p.get('name'))} › {esc(s.get('name'))}"
+                             f" — ${esc(s.get('price_usd'))} [{esc(kind)}]"
+                             f" maydon: {esc(', '.join(fields) or '—')}{why}")
+    if not lines:
+        await msg.answer(f"🔍 YuPay katalogida «{esc(q)}» topilmadi.")
+        return
+    text = f"🔍 «{esc(q)}» — {len(lines)} ta:\n" + "\n".join(lines[:40])
+    await msg.answer(text[:4000])
 
 
 @router.message(Command("yupay_keys"))
