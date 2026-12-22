@@ -32,7 +32,7 @@ while true; do
     # a new SMS also starts wherever "SENDER|" appears, in case no newline was written
     tail -c 20000 "$TXT" | tr -d '\r' | jq -R -s -c --arg s "$SENDER" '
       ($s | ascii_downcase | split(",")) as $ok
-      | gsub("(?<n>" + ($s | split(",") | join("|")) + ")\\|"; "\n" + .n + "|") | split("\n") | to_entries
+      | gsub("(?<n>" + ($s | split(",") | join("|")) + ")\\s*\\|"; "\n" + .n + "|") | split("\n") | to_entries
       | map(select(.value | contains("|")))
       | map({_id: .key, number: (.value | split("|")[0] | gsub("^\\s+|\\s+$"; "")),
              body: (.value | split("|")[1:] | join("|")), received: ""})
