@@ -29,6 +29,60 @@ def credit(amount, balance, t, card="9640"):
                f"26-12-03 07:{t:02d}; Dostupno: {balance:.2f} UZS", f"2026-12-03 07:{t:02d}:00")
 
 
+CI = [
+    "Online to'lov: HAMKORMOBILE TOLOVLARI, UZ,13.12.26 19:23,karta ***7253. Miqdor:5000.00 UZS. Qoldiq:3545.23 UZS",
+    "Kirim: AHDIJAH KHAMKORBAHK, UZ,15.12.26 16:14,karta ***7253. Miqdor:1148630.40 UZS. Qoldiq:1152175.63 UZS",
+    "To'lov: HAMKORBANK ATB, UZ,17.12.26 12:03,karta ***7253. Miqdor:36180.00 UZS Qoldiq:1115995.63 UZS",
+]
+
+
+def test_cardinfo():
+    s = sms_pay.parse(CI[1])
+    assert (s.card, s.credit, s.balance, s.change) == ("7253", 114863040, 115217563, None), s
+    assert s.source == "AHDIJAH KHAMKORBAHK"
+    s = sms_pay.parse(CI[2])
+    assert (s.card, s.credit, s.balance, s.change) == ("7253", None, 111599563, 3618000), s
+    s = sms_pay.parse(CI[0])
+    assert (s.card, s.credit, s.change) == ("7253", None, 500000), s
+    # sender list, case-insensitive
+    d = tempfile.mkdtemp()
+    f = os.path.join(d, "f.json")
+    json.dump([sms(CI[1], "2026-12-15 16:14:00", "CARDINFO"), sms("x", "a", "SPAM"),
+               sms(REAL, "2026-12-03 07:10:00")], open(f, "w"))
+    assert len(sms_pay.read_feed(f, "13131,cardinfo")) == 2
+    assert len(sms_pay.read_feed(f, "13131")) == 1
+
+    class Db:  # the balance walk on real Uzcard SMS: debit, credit, debit all add up
+        kv = {}
+        seen = set()
+
+        def kv_get(self, k):
+            return self.kv.get(k)
+
+        def kv_set(self, k, v):
+            self.kv[k] = v
+
+        def sms_new(self, key):
+            if key in self.seen:
+                return False
+            self.seen.add(key)
+            return True
+
+    db = Db()
+    rows = [sms(CI[0], "1", "CARDINFO")]
+    assert sms_pay.scan(db, rows, "7253") == []           # first scan learns the balance
+    rows += [sms(CI[1], "2", "CARDINFO"), sms(CI[2], "3", "CARDINFO")]
+    got = sms_pay.scan(db, rows, "7253")
+    assert len(got) == 1 and got[0].trusted is False and got[0].amount == 1148630  # kopecks
+    assert db.kv["sms_balance"] == 111599563, db.kv     # debit afterwards still adds up
+    # whole-so'm credit that adds up is trusted
+    db.kv["sms_balance"] = 111599563
+    ok = sms("Kirim: X, UZ,22.12.26 07:23,karta ***7253. Miqdor:56037.00 UZS. Qoldiq:1115995.63 UZS".replace(
+        "1115995.63", "1172032.63"), "4", "CARDINFO")
+    got = sms_pay.scan(db, rows + [ok], "7253")
+    assert len(got) == 1 and got[0].trusted and got[0].amount == 56037, got
+
+
 def test_parse():
     s = sms_pay.parse(REAL)
     assert (s.card, s.credit, s.balance) == ("9640", 100000, 413500), s
@@ -135,5 +189,6 @@ async def test_flow():
 
 if __name__ == "__main__":
     test_parse()
+    test_cardinfo()
     asyncio.run(test_flow())
     print("OK")

@@ -1,7 +1,8 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # Runs in TERMUX (not inside Ubuntu): copies the bank's SMS into sms.json next to this
 # script every few seconds, so the bot (inside Ubuntu) can confirm card payments itself.
-# Only SMS from SMS_SENDER (default 13131, HUMO) are copied; the file stays on the phone.
+# Only SMS from SMS_SENDER (comma-separated, default 13131 = HUMO, CARDINFO = Uzcard) are copied;
+# the file stays on the phone.
 #
 # Two sources, the first that works:
 #  1. termux-sms-list (Termux:API app, same source as Termux: F-Droid or GitHub);
@@ -11,7 +12,7 @@
 # Started by termux_start.sh.
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
-SENDER="${SMS_SENDER:-13131}"
+SENDER="${SMS_SENDER:-13131,CARDINFO}"
 OUT="$DIR/sms.json"
 TXT="${SMS_TEXT_FILE:-}"
 
@@ -19,7 +20,7 @@ termux-wake-lock 2>/dev/null   # keep running while the screen is off
 while true; do
   ok=""
   if command -v termux-sms-list >/dev/null && timeout 15 termux-sms-list -n -t inbox -l 50 2>/dev/null \
-      | jq -c --arg s "$SENDER" '[.[] | select(.number == $s)]' > "$OUT.tmp" 2>/dev/null \
+      | jq -c --arg s "$SENDER" '($s | ascii_downcase | split(",")) as $ok | [.[] | select(.number | ascii_downcase | IN($ok[]))]' > "$OUT.tmp" 2>/dev/null \
       && [ -s "$OUT.tmp" ] && [ "$(cat "$OUT.tmp")" != "[]" ]; then
     ok=1
   else
@@ -30,11 +31,12 @@ while true; do
     # line number keeps the order; the bot only needs number + body
     # a new SMS also starts wherever "SENDER|" appears, in case no newline was written
     tail -c 20000 "$TXT" | tr -d '\r' | jq -R -s -c --arg s "$SENDER" '
-      gsub($s + "\\|"; "\n" + $s + "|") | split("\n") | to_entries
+      ($s | ascii_downcase | split(",")) as $ok
+      | gsub("(?<n>" + ($s | split(",") | join("|")) + ")\\|"; "\n" + .n + "|") | split("\n") | to_entries
       | map(select(.value | contains("|")))
       | map({_id: .key, number: (.value | split("|")[0] | gsub("^\\s+|\\s+$"; "")),
              body: (.value | split("|")[1:] | join("|")), received: ""})
-      | map(select(.number == $s))' > "$OUT.tmp" 2>/dev/null && ok=1
+      | map(select(.number | ascii_downcase | IN($ok[])))' > "$OUT.tmp" 2>/dev/null && ok=1
   fi
   if [ -n "$ok" ] && [ -s "$OUT.tmp" ]; then
     mv -f "$OUT.tmp" "$OUT"

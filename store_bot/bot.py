@@ -72,7 +72,7 @@ YUPAY_VOUCHERS = [w.strip().lower() for w in
 
 # Automatic card payments from the bank's SMS (sms_pay.py, sms_feed.sh).
 SMS_AUTO = os.environ.get("SMS_AUTO", "").strip().lower() in ("1", "true", "yes", "on")
-SMS_SENDER = os.environ.get("SMS_SENDER", "13131").strip()
+SMS_SENDER = os.environ.get("SMS_SENDER", "13131,CARDINFO").strip()
 SMS_FILE = os.environ.get("SMS_FILE", "sms.json").strip()
 SMS_CARD = (os.environ.get("SMS_CARD_LAST4", "").strip()
             or "".join(ch for ch in CARD_NUMBER if ch.isdigit())[-4:])

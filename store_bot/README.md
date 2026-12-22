@@ -68,13 +68,15 @@ Telegram kanali shu tokenda ishlayotgan bo'lsa, Claude'ni boshqa botga o'tkazing
 Bot telefonda (Termux) ishlagani uchun kartaga kelgan pulni bankning SMS'idan o'zi taniydi:
 
 1. Mijoz kartaga to'lashni tanlasa, bot unga **o'ziga xos summa** beradi: `56 000` emas, `56 037` so'm.
-2. Mijoz aynan shu summani o'tkazadi. HUMO `13131` raqamidan SMS keladi:
+2. Mijoz aynan shu summani o'tkazadi. Bankdan SMS keladi. HUMO (`13131`):
    `HUMOCARD *9640: popolnenie 56037.00 UZS; ...; Dostupno: ... UZS`
+   Uzcard (`CARDINFO`):
+   `Kirim: ISM, UZ,15.12.26 16:14,karta ***7253. Miqdor:56037.00 UZS. Qoldiq:... UZS`
 3. Bot summani taniydi: buyurtma o'zi tasdiqlanadi, YuPay almazni yuboradi, mijozga xabar boradi.
    Hisob to'ldirishda ham xuddi shunday: o'tkazilgan summa to'liq balansga tushadi.
 
 Xavfsizlik:
-- faqat `SMS_SENDER` (13131) dan kelgan va faqat sizning kartangiz (`*9640`) ga **popolnenie** SMS'lari o'qiladi; 3D kodlar va boshqa SMS'lar o'qilmaydi;
+- faqat `SMS_SENDER` (`13131,CARDINFO`, vergul bilan bir nechta bo'ladi) dan kelgan va faqat sizning kartangizga **popolnenie / Kirim** SMS'lari o'qiladi; 3D kodlar va boshqa SMS'lar o'qilmaydi;
 - har bir SMS bir marta, har bir to'lov bir marta hisoblanadi; bitta summa 24 soat ichida qayta berilmaydi;
 - **qoldiq tekshiruvi**: oldingi `Dostupno` + summa = yangi `Dostupno` bo'lishi shart. Mos kelmasa (soxta SMS yoki bank SMS'i kelmay qolgan bo'lsa) sizga **✅ Pul keldi, tasdiqlash** tugmasi bilan xabar keladi;
 - mijoz boshqa summa o'tkazsa yoki chek yuborsa, avvalgidek qo'lda tasdiqlaysiz.

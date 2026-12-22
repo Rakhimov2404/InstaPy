@@ -1,11 +1,12 @@
-"""Automatic card payments from bank SMS (HUMO card, sender 13131).
+"""Automatic card payments from bank SMS (HUMO sender 13131, Uzcard sender CARDINFO).
 
 Every card payment gets a unique amount (price + a small tail). Termux on the same phone
 copies the bank's SMS into a JSON file (sms_feed.sh); this module reads it, and a credit
 SMS of exactly that amount on our card settles the payment. No receipt, no admin click.
 
 Safety:
-- only SMS from SMS_SENDER, only "popolnenie" (credit) for our card's last 4 digits;
+- only SMS from SMS_SENDER (comma-separated list), only a credit ("popolnenie" / "Kirim")
+  for our card's last 4 digits;
 - each SMS is handled once (sms_seen), each payment is settled once (db.settle_payment);
 - the card balance must add up: previous "Dostupno" + amount == new "Dostupno". A fake
   SMS would need the real balance; anything that does not add up goes to the admin.
@@ -24,6 +25,13 @@ AMOUNT = r"(\d[\d ]*(?:[.,]\d{1,2})?)"
 OP_RE = re.compile(
     r"\*(\d{4})\s*:\s*([A-Za-z]+)\s+" + AMOUNT + r"\s*UZS\s*;(.*?);.*?Dostupno\s*:\s*"
     + AMOUNT + r"\s*UZS", re.I | re.S)
+# Uzcard / Hamkorbank, sender CARDINFO:
+# Kirim: AHDIJAH KHAMKORBAHK, UZ,15.12.26 16:14,karta ***7253. Miqdor:1148630.40 UZS. Qoldiq:1152175.63 UZS
+# To'lov: HAMKORBANK ATB, UZ,17.12.26 12:03,karta ***7253. Miqdor:36180.00 UZS Qoldiq:1115995.63 UZS
+# Online to'lov: HAMKORMOBILE TOLOVLARI, UZ,13.12.26 19:23,karta ***7253. Miqdor:5000.00 UZS. Qoldiq:3545.23 UZS
+CARDINFO_RE = re.compile(
+    r"^\W*([^:]{3,30}?)\s*:\s*(.*?),\s*UZ\s*,.*?karta\s*\*+(\d{4})\s*\.\s*Miqdor\s*:\s*"
+    + AMOUNT + r"\s*UZS\s*\.?\s*Qoldiq\s*:\s*" + AMOUNT + r"\s*UZS", re.I | re.S)
 
 
 def _tiyin(text: str) -> int:
@@ -47,7 +55,13 @@ def parse(body: str) -> Sms:
     key = hashlib.sha256(body.encode()).hexdigest()[:24]
     m = OP_RE.search(body)
     if not m:
-        return Sms(key, None, None, None)
+        u = CARDINFO_RE.search(body.strip())
+        if not u:
+            return Sms(key, None, None, None)
+        amount, balance = _tiyin(u.group(4)), _tiyin(u.group(5))
+        if u.group(1).strip().lower() == "kirim":  # money in; "To'lov" etc. are money out
+            return Sms(key, u.group(3), balance, amount, None, " ".join(u.group(2).split())[:60])
+        return Sms(key, u.group(3), balance, None, amount)
     amount, balance = _tiyin(m.group(3)), _tiyin(m.group(5))
     if m.group(2).lower() == "popolnenie":
         return Sms(key, m.group(1), balance, amount, None, " ".join(m.group(4).split())[:60])
@@ -64,8 +78,9 @@ def read_feed(path: str, sender: str) -> list[dict] | None:
     except (OSError, ValueError) as e:
         logging.warning("SMS feed unreadable: %s", e)
         return None
-    rows = [r for r in rows if isinstance(r, dict) and str(r.get("number", "")) == sender
-            and r.get("body")]
+    senders = {x.strip().lower() for x in sender.split(",") if x.strip()}  # "13131,CARDINFO"
+    rows = [r for r in rows if isinstance(r, dict)
+            and str(r.get("number", "")).strip().lower() in senders and r.get("body")]
     rows.sort(key=lambda r: (str(r.get("received", "")), r.get("_id", 0)))
     return rows
 
