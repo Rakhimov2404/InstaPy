@@ -27,4 +27,23 @@ else
   tail -1 "$DIR/sms_feed.log" 2>/dev/null
 fi
 
+# Public https address for the Mini App API (ID check and payment inside the app).
+# A running tunnel is kept, so its address stays the same across bot restarts.
+if command -v cloudflared >/dev/null; then
+  if ! pgrep -f 'cloudflared tunnel' >/dev/null || [ ! -s "$DIR/tunnel.url" ]; then
+    pkill -f 'cloudflared tunnel' 2>/dev/null
+    rm -f "$DIR/tunnel.url" "$DIR/tunnel.log"
+    nohup cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8765 > "$DIR/tunnel.log" 2>&1 &
+    for _ in $(seq 1 30); do
+      URL=$(grep -ao 'https://[a-z0-9-]*\.trycloudflare\.com' "$DIR/tunnel.log" | grep -v '//api\.' | head -1)
+      [ -n "$URL" ] && { echo "$URL" > "$DIR/tunnel.url"; break; }
+      sleep 1
+    done
+  fi
+  [ -s "$DIR/tunnel.url" ] && echo "✅ Mini App to'lovi yoqildi" || echo "⚠️ Tunnel ochilmadi: tail $DIR/tunnel.log"
+  command -v termux-wake-lock >/dev/null && termux-wake-lock
+else
+  echo "ℹ️ Mini App ichida to'lash uchun bir marta:  pkg install -y cloudflared"
+fi
+
 proot-distro login --no-kill-on-exit ubuntu -- bash -lc 'cd ~/InstaPy/store_bot && git pull -q; bash restart.sh'

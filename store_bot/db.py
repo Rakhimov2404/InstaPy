@@ -247,6 +247,11 @@ class DB:
                 (user_id, username, int(time.time())),
             )
 
+    def username(self, user_id: int):
+        with closing(self._conn()) as c:
+            row = c.execute("SELECT username FROM users WHERE id = ?", (user_id,)).fetchone()
+            return row[0] if row else None
+
     def user_ids(self):
         with closing(self._conn()) as c:
             return [r[0] for r in c.execute("SELECT id FROM users")]

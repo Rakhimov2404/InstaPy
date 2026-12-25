@@ -319,6 +319,17 @@
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
 
+  .idcheck { font-size: 14px; font-weight: 700; margin: 8px 2px 0; }
+  .idcheck:empty { display: none; }
+  .idcheck.ok { color: #4ade80; }
+  .idcheck.err { color: var(--danger); }
+  #psheet { max-height: 92vh; overflow-y: auto; }
+  .srows div b { text-align: right; word-break: break-all; padding-left: 10px; }
+  .pbig { font-size: 30px; font-weight: 800; color: var(--gold); margin: 8px 0; }
+  .pnote { color: var(--muted); font-size: 13px; margin: 10px 0 0; }
+  .pstat { margin: 12px 0 0; font-weight: 700; }
+  .sbtn:disabled { opacity: .5; }
+
   .fallback-btn {
     display: none; position: fixed; left: 16px; right: 16px; z-index: 11;
     bottom: calc(74px + env(safe-area-inset-bottom));
@@ -377,6 +388,7 @@
         <div class="hint" id="hint">Profilingizdagi raqamli ID (6–13 ta raqam)</div>
       </div>
       <div id="xbox"></div>
+      <div class="idcheck" id="idcheck"></div>
       <div class="saved" id="saved"></div>
       <div class="summary" id="summary">Paketni tanlang</div>
     </div>
@@ -400,7 +412,7 @@
       <label id="cardlabel">💳 To'lov kartasi</label>
       <div class="cardno"><code id="cardno"></code><button class="copy" id="copy">Nusxa</button></div>
       <div class="hint" id="cardowner"></div>
-      <div class="hint">Tugmani bosgach bot sizdan <b>chek rasmini</b> so'raydi. Tekshirilgach summa balansga tushadi.</div>
+      <div class="hint" id="cardnote">Tugmani bosgach bot sizdan <b>chek rasmini</b> so'raydi. Tekshirilgach summa balansga tushadi.</div>
     </div>
     <h2>💳 To'lovlar tarixi</h2>
     <div id="topups"></div>
@@ -457,6 +469,8 @@
       <button class="sbtn ghost" id="sclose">Yopish</button>
     </div>
   </div>
+
+  <div class="sheet-bg" id="paybg"><div class="sheet" id="psheet"></div></div>
 
   <button class="fallback-btn" id="fallback">Buyurtma berish</button>
 
@@ -593,6 +607,7 @@
 
   /* ---------- views ---------- */
   var current = "shop";
+  var apiOn = false, clickOn = false, checked = { key: "" }, checkTimer = null;
   function show(v) {
     current = v;
     document.body.classList.toggle("home", v === "home");
@@ -810,8 +825,10 @@
     } else if (current === "shop") {
       ok = selected && validId(); show = !!selected;
       label = !selected ? "Paketni tanlang"
-        : (canPayBalance() ? "💰 Balansdan to'lash · " : "Buyurtma berish · ") + som(selected.price);
+        : (apiOn ? "Sotib olish · " : canPayBalance() ? "💰 Balansdan to'lash · " : "Buyurtma berish · ") + som(selected.price);
+      if (apiOn) { checkId(); if (checked.key === idNow() && checked.err) ok = false; }
     } else { show = false; }
+    if (document.getElementById("paybg").classList.contains("open")) show = false;
     if (inTelegram) {
       // Telegram throws on an empty button text, which used to stop game taps on the home page.
       try {
@@ -891,10 +908,18 @@
   }
   function submit() {
     if (current === "balance") {
-      var a = topAmount(); if (a >= MIN) send({ action: "topup", amount: a });
+      var a = topAmount(); if (a < MIN) return;
+      if (apiOn) { paySheet({ amount: a }); return; }
+      send({ action: "topup", amount: a });
       return;
     }
     if (!(selected && validId())) return;
+    if (apiOn) {
+      if (checked.key === idNow() && checked.err) return;
+      if (selected.game === -1 || selected.fields.length) saveId(currentId());
+      paySheet({ pack: selected, id: orderId() });
+      return;
+    }
     if (BAL !== null && !canPayBalance()) { openSheet(); return; }
     placeOrder();
   }
@@ -905,8 +930,15 @@
   /* ---------- balance ---------- */
   var BAL = typeof data.b === "number" ? data.b : null, MIN = data.m || 5000;
   var chip = document.getElementById("chip");
-  if (BAL !== null) { chip.style.display = "block"; chip.textContent = "👛 " + som(BAL); chip.onclick = function () { show("balance"); }; }
-  document.getElementById("balv").textContent = BAL !== null ? som(BAL) : "—";
+  function setBal(b) {
+    BAL = b;
+    if (b !== null) { chip.style.display = "block"; chip.textContent = "👛 " + som(b); chip.onclick = function () { show("balance"); }; }
+    document.getElementById("balv").textContent = b !== null ? som(b) : "—";
+    var h = document.getElementById("hbal");
+    h.textContent = b !== null ? String(b).replace(/\B(?=(\d{3})+(?!\d))/g, " ") : "—";
+    if (b !== null) h.appendChild(el("small", null, " so'm"));
+  }
+  setBal(BAL);
   var amtInput = document.getElementById("amt"), amtsBox = document.getElementById("amts"), chosen = 0;
   [20000, 50000, 100000, 200000, 500000, 1000000].forEach(function (a) {
     var b = el("button", "amt", som(a).replace(" so'm", ""));
@@ -958,21 +990,25 @@
   /* ---------- orders ---------- */
   var ST = { pending: "⏳ Tekshirilmoqda", paid: "🚀 Yuborilmoqda", done: "✅ Yetkazildi", rejected: "❌ Rad etildi" };
   var box = document.getElementById("orders");
-  if (!data.o) {
-    box.appendChild(el("div", "empty", "Buyurtmalarni ko'rish uchun botga /start yozib, do'konni qayta oching."));
-  } else if (!data.o.length) {
-    box.appendChild(el("div", "empty", "Hali buyurtmalaringiz yo'q. Do'kon bo'limidan birinchi buyurtmangizni bering 💎"));
-  } else {
-    data.o.forEach(function (o) {
-      var row = el("div", "order"), l = el("div");
-      l.appendChild(el("div", "t", "#" + o[0] + " · " + o[1] + (o[5] === "balance" ? " · 💰" : "")));
-      var d = o[4] ? new Date(o[4] * 1000) : null;
-      l.appendChild(el("div", "m", som(o[2]) + (d ? " · " + d.toLocaleDateString("uz-UZ") + " " + d.toTimeString().slice(0, 5) : "")));
-      row.appendChild(l);
-      row.appendChild(el("span", "pill " + o[3], ST[o[3]] || o[3]));
-      box.appendChild(row);
-    });
+  function renderOrders(list) {
+    box.innerHTML = "";
+    if (!list) {
+      box.appendChild(el("div", "empty", "Buyurtmalarni ko'rish uchun botga /start yozib, do'konni qayta oching."));
+    } else if (!list.length) {
+      box.appendChild(el("div", "empty", "Hali buyurtmalaringiz yo'q. Do'kon bo'limidan birinchi buyurtmangizni bering 💎"));
+    } else {
+      list.forEach(function (o) {
+        var row = el("div", "order"), l = el("div");
+        l.appendChild(el("div", "t", "#" + o[0] + " · " + o[1] + (o[5] === "balance" ? " · 💰" : "")));
+        var d = o[4] ? new Date(o[4] * 1000) : null;
+        l.appendChild(el("div", "m", som(o[2]) + (d ? " · " + d.toLocaleDateString("uz-UZ") + " " + d.toTimeString().slice(0, 5) : "")));
+        row.appendChild(l);
+        row.appendChild(el("span", "pill " + o[3], ST[o[3]] || o[3]));
+        box.appendChild(row);
+      });
+    }
   }
+  renderOrders(data.o);
 
   /* ---------- contact ---------- */
   var links = document.getElementById("links");
@@ -994,9 +1030,6 @@
   var who = data.n || (u && u.first_name) || "Do'stim";
   document.getElementById("hname").textContent = who;
   document.getElementById("ava").textContent = (who.match(/\p{L}/u) || ["👋"])[0].toUpperCase();
-  document.getElementById("hbal").innerHTML = "";
-  document.getElementById("hbal").append(BAL !== null ? String(BAL).replace(/\B(?=(\d{3})+(?!\d))/g, " ") : "—");
-  if (BAL !== null) document.getElementById("hbal").appendChild(el("small", null, " so'm"));
   document.getElementById("htop").onclick = function () { show("balance"); };
   document.getElementById("qorders").onclick = function () { show("orders"); };
   document.getElementById("qhelp").onclick = function () { show("info"); };
@@ -1025,6 +1058,173 @@
     var q = this.value.trim().toLowerCase();
     ggrid.querySelectorAll(".gtile").forEach(function (t) { t.style.display = !q || t.dataset.n.indexOf(q) >= 0 ? "" : "none"; });
   });
+
+  /* ---------- everything inside the app (the bot's API) ---------- */
+  function api(path, body) {
+    var form = body instanceof FormData;
+    if (!form) body.k = data.x;
+    var ctl = window.AbortController ? new AbortController() : null;
+    var t = setTimeout(function () { if (ctl) ctl.abort(); }, form ? 60000 : 15000);
+    return fetch(data.a + "/api/" + path, {
+      method: "POST", body: form ? body : JSON.stringify(body),
+      headers: form ? {} : { "Content-Type": "application/json" }, signal: ctl ? ctl.signal : undefined
+    }).then(function (r) { clearTimeout(t); return r.json(); })
+      .then(function (r) { if (!r.ok) throw new Error(r.error || "Xato"); return r; })
+      .catch(function (e) {
+        clearTimeout(t);
+        if (e.name === "TypeError" || e.name === "AbortError" || e.name === "SyntaxError")
+          e = new Error("Aloqa yo'q. Birozdan keyin qayta urinib ko'ring.");
+        throw e;
+      });
+  }
+  function refresh() {
+    return api("me", {}).then(function (r) {
+      apiOn = true; clickOn = r.click; setBal(r.balance); renderOrders(r.orders);
+      document.getElementById("cardnote").textContent = "Karta, chek yuklash va tasdiqlash — hammasi shu ilovada.";
+      update();
+    });
+  }
+
+  function idNow() { return selected ? selected.id + "|" + JSON.stringify(currentId()) : ""; }
+  function orderId() {
+    var o = { ff_id: input.value };
+    if (selected.game !== -1) {
+      o.f = {}; selected.fields.forEach(function (f) { o.f[f[0]] = xvals[f[0]] || ""; });
+      o.ff_id = selected.fields.length ? o.f[selected.fields[0][0]] : "promokod";
+    }
+    return o;
+  }
+  function checkId() {
+    var idbox = document.getElementById("idcheck");
+    var voucher = selected && selected.game !== -1 && !selected.fields.length;
+    if (!selected || voucher || !validId()) { checked = { key: "" }; idbox.textContent = ""; return; }
+    var key = idNow();
+    if (checked.key === key) return;
+    checked = { key: key };
+    idbox.className = "idcheck"; idbox.textContent = "⏳ ID tekshirilmoqda…";
+    clearTimeout(checkTimer);
+    var body = orderId(); body.pack_id = selected.id;
+    checkTimer = setTimeout(function () {
+      if (checked.key !== key) return;
+      api("check", body).then(function (r) {
+        if (checked.key !== key) return;
+        checked.name = r.name;
+        idbox.className = "idcheck" + (r.name ? " ok" : "");
+        idbox.textContent = r.name ? "✅ Akkaunt: " + r.name
+          : "ℹ️ Bu yerda nik ko'rsatilmaydi — ID'ni yaxshilab tekshiring";
+      }).catch(function (e) {
+        if (checked.key !== key) return;
+        checked.err = true; idbox.className = "idcheck err"; idbox.textContent = e.message; update();
+      });
+    }, 700);
+  }
+
+  var paybg = document.getElementById("paybg"), psheet = document.getElementById("psheet"), poll = null;
+  function closePay() { clearInterval(poll); paybg.classList.remove("open"); update(); }
+  paybg.onclick = function (e) { if (e.target === paybg) closePay(); };
+  function view(title, sub) {
+    clearInterval(poll); psheet.innerHTML = "";
+    psheet.appendChild(el("div", "grab"));
+    psheet.appendChild(el("div", "stitle", title));
+    if (sub) psheet.appendChild(el("div", "ssub", sub));
+    paybg.classList.add("open"); update();
+  }
+  function rows(list) {
+    var r = el("div", "srows");
+    list.forEach(function (x) { var d = el("div"); d.appendChild(el("span", null, x[0])); d.appendChild(el("b", null, x[1])); r.appendChild(d); });
+    psheet.appendChild(r);
+  }
+  function btn(text, cls, fn) { var b = el("button", "sbtn " + cls, text); b.onclick = function () { fn(b); }; psheet.appendChild(b); return b; }
+  function done(title, text) {
+    view(title, text); btn("Yaxshi", "gold", closePay);
+    if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
+    refresh().catch(function () {});
+  }
+  // One request at a time: the buttons stay off until the bot answers.
+  function ask(path, body, then) {
+    var all = psheet.querySelectorAll(".sbtn");
+    all.forEach(function (b) { b.disabled = true; });
+    api(path, body).then(then).catch(function (e) {
+      all.forEach(function (b) { b.disabled = false; });
+      if (tg && tg.showAlert) tg.showAlert(e.message); else alert(e.message);
+    });
+  }
+  function paySheet(what) {
+    var r = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    function body(pay) {
+      if (!what.pack) return { amount: what.amount, pay: pay };
+      return { pack_id: what.pack.id, ff_id: what.id.ff_id, f: what.id.f, pay: pay, r: r, price: what.pack.price };
+    }
+    var path = what.pack ? "order" : "topup", price = what.pack ? what.pack.price : what.amount;
+    view(what.pack ? "Buyurtmani tasdiqlang" : "Balansni to'ldirish");
+    var list = [];
+    if (what.pack) {
+      list.push(["Mahsulot", what.pack.title]);
+      if (what.id.ff_id !== "promokod") list.push(["ID", what.id.ff_id]);
+      if (checked.name) list.push(["Akkaunt", checked.name]);
+    }
+    list.push(["Summa", som(price)], ["Balans", som(BAL || 0)]);
+    rows(list);
+    if (what.pack && BAL !== null && BAL >= price)
+      btn("💰 Balansdan to'lash", "gold", function () {
+        ask(path, body("balance"), function (a) {
+          done("✅ Buyurtma #" + a.order_id + " to'landi", "Yuborilmoqda. Holatini «Buyurtmalar»da ko'rasiz.");
+        });
+      });
+    btn("💳 Kartaga to'lash", what.pack && BAL >= price ? "" : "gold", function () { ask(path, body("card"), cardView); });
+    if (clickOn && tg && tg.openInvoice)
+      btn("🔵 CLICK bilan to'lash", "", function () {
+        ask(path, body("click"), function (a) {
+          tg.openInvoice(a.link, function (status) {
+            if (status === "paid") done("✅ CLICK to'lovi qabul qilindi", "Natijasi botda ham yoziladi.");
+            else closePay();
+          });
+        });
+      });
+    btn("Yopish", "ghost", closePay);
+  }
+  function copyRow(text, copy) {
+    var w = el("div", "cardno"), b = el("button", "copy", "Nusxa");
+    w.appendChild(el("code", null, text)); w.appendChild(b);
+    b.onclick = function () {
+      if (navigator.clipboard) navigator.clipboard.writeText(copy).then(function () { b.textContent = "✓"; });
+    };
+    psheet.appendChild(w);
+  }
+  function cardView(a) {
+    view("Kartaga o'tkazing", a.auto ? "Aynan shu summani o'tkazing — to'lov shu orqali taniladi" : "");
+    psheet.appendChild(el("div", "pbig", som(a.amount)));
+    copyRow(a.card.number, a.card.number.replace(/\s/g, ""));
+    psheet.appendChild(el("div", "pnote", [a.card.bank, a.card.owner, a.card.phone].filter(Boolean).join(" · ")));
+    var stat = el("div", "pstat", a.auto ? "⏳ To'lov kutilmoqda — pul kelsa o'zi tasdiqlanadi" : "To'lagach chekni yuklang 👇");
+    psheet.appendChild(stat);
+    var file = el("input"); file.type = "file"; file.accept = "image/*,application/pdf"; file.style.display = "none";
+    psheet.appendChild(file);
+    var up = btn("📸 Chek yuklash", a.auto ? "" : "gold", function () { file.click(); });
+    btn("Yopish", "ghost", closePay);
+    file.onchange = function () {
+      if (!file.files[0]) return;
+      var f = new FormData();
+      f.append("k", data.x); f.append("pay_id", a.pay_id); f.append("file", file.files[0]);
+      up.disabled = true; up.textContent = "⏳ Yuklanmoqda…";
+      api("receipt", f).then(function () {
+        up.style.display = "none"; stat.textContent = "✅ Chek qabul qilindi. Tekshirilmoqda…";
+      }).catch(function (e) {
+        up.disabled = false; up.textContent = "📸 Chek yuklash"; stat.textContent = "❌ " + e.message;
+      });
+      file.value = "";
+    };
+    poll = setInterval(function () {
+      api("status", { pay_id: a.pay_id }).then(function (st) {
+        if (!paybg.classList.contains("open")) return;
+        if (st.status === "paid") done("✅ To'lov tasdiqlandi", "Balans: " + som(st.balance));
+        else if (st.status === "rejected") { clearInterval(poll); stat.textContent = "❌ Chek rad etildi. Admin bilan bog'laning."; }
+        else if (st.status === "review") stat.textContent = "✅ Chek qabul qilindi. Tekshirilmoqda…";
+      }).catch(function () {});
+    }, 4000);
+  }
+
+  if (data.a && data.x) refresh().catch(function () {});
 
   var startGame = typeof data.sel === "number" && hasPacks(data.sel) ? data.sel : -1;
   pickGame(startGame, true);

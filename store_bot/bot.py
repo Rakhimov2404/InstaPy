@@ -13,6 +13,7 @@ import json
 import logging
 import math
 import os
+import sys
 import time
 import zlib
 
@@ -39,6 +40,8 @@ from aiogram.types import (
 from dotenv import load_dotenv
 import aiohttp
 
+import api
+import api
 from db import DB, STATUS_LABELS, TOPUP_LABELS
 import sms_pay
 from yupay import (VOUCHER_FIELD, Yupay, YupayError, brand_hero, brand_image, fixed_skus,
@@ -333,6 +336,9 @@ def webapp_url(user_id: int, game: str | None = None) -> str:
             "k": [CARD_NUMBER, CARD_OWNER, CARD_BANK, CARD_PHONE],
             "t": [[t["id"], t["amount"], t["status"], t["created_at"]]
                   for t in db.user_topups(user_id, 5)]}
+    if api.public_url():  # lets the Mini App check IDs and take payment by itself
+        data["a"] = api.public_url()
+        data["x"] = api.make_token(BOT_TOKEN, user_id)
     if game is not None:
         data["sel"] = games.index(game) if game in games else -1
     if CATALOG["v"]:
@@ -681,6 +687,45 @@ async def from_webapp(msg: Message, state: FSMContext):
                         extra=extra)
 
 
+async def check_player(pack, ff_id: str, extra: dict | None = None) -> dict:
+    """Validate what the customer typed and look the player up.
+
+    {"error": str | None, "kind", "ff_id", "extra", "player_name"}"""
+    out = {"error": None, "kind": None, "ff_id": ff_id, "extra": None, "player_name": None}
+    fields = pack_fields(pack)
+    if is_voucher(pack):
+        out["ff_id"] = VOUCHER_ID
+        return out
+    if fields:
+        given = extra if extra is not None else {fields[0][0]: ff_id}
+        out["extra"] = {f[0]: str(given.get(f[0], "")).strip() for f in fields}
+        missing = [f[1] for f in fields
+                   if not out["extra"][f[0]] or len(out["extra"][f[0]]) > 64]
+        if missing:
+            return {**out, "kind": "missing",
+                    "error": "❌ To'ldirilmagan: " + ", ".join(esc(m) for m in missing) + "."}
+        ff_id = out["ff_id"] = out["extra"][fields[0][0]]
+    elif not (ff_id.isdigit() and 6 <= len(ff_id) <= 13):
+        return {**out, "kind": "format",
+                "error": "ID faqat raqamlardan iborat bo'lishi kerak (6–13 ta)."}
+    # The checker takes one id; skip it for games that need more (e.g. id + server).
+    if yp and pack["yupay_brand"] and len(fields) <= 1:
+        try:
+            v = await asyncio.wait_for(yp.validate_player(pack["yupay_brand"], ff_id), 8)
+        except Exception as e:  # checker down: never block the sale on it
+            logging.warning("YuPay validate failed: %s", e)
+            v = {"status": "error"}
+        if v.get("status") == "invalid":
+            game = pack["game"] or "Free Fire (CIS)"
+            out["kind"] = "invalid"
+            out["error"] = (f"❌ Bu akkaunt boshqa server (region)da. Biz faqat {game} uchun "
+                            "to'ldiramiz." if v.get("reason") == "wrong_region"
+                            else f"❌ Bunday {game} ID topilmadi. Tekshiring.")
+        elif v.get("status") == "valid":
+            out["player_name"] = v.get("name")
+    return out
+
+
 async def process_ff_id(msg: Message, state: FSMContext, pack_id: int, ff_id: str,
                         auto_balance: bool = False, extra: dict | None = None, user=None):
     user = user or msg.from_user  # from a button press msg is the bot's own message
@@ -691,49 +736,25 @@ async def process_ff_id(msg: Message, state: FSMContext, pack_id: int, ff_id: st
         return
     fields = pack_fields(pack)
     voucher = is_voucher(pack)
-    if voucher:
-        ff_id, extra = VOUCHER_ID, None
-    elif fields:
-        given = extra if extra is not None else {fields[0][0]: ff_id}
-        extra = {f[0]: str(given.get(f[0], "")).strip() for f in fields}
-        missing = [f[1] for f in fields if not extra[f[0]] or len(extra[f[0]]) > 64]
-        if missing:
-            await msg.answer("❌ To'ldirilmagan: " + ", ".join(esc(m) for m in missing)
-                             + ". Do'konni qayta oching.", reply_markup=main_kb(user.id))
-            await state.clear()
-            return
-        ff_id = extra[fields[0][0]]
-    elif not (ff_id.isdigit() and 6 <= len(ff_id) <= 13):
-        await msg.answer("ID faqat raqamlardan iborat bo'lishi kerak (6–13 ta). Qaytadan yuboring:",
-                         reply_markup=CANCEL_KB)
-        return
-    else:
-        extra = None
-    player_name = None
-    # The checker takes one id; skip it for games that need more (e.g. id + server).
     if yp and pack["yupay_brand"] and len(fields) <= 1 and not voucher:
         try:
             await msg.bot.send_chat_action(msg.chat.id, "typing")
         except Exception:
             pass
-        try:
-            v = await asyncio.wait_for(yp.validate_player(pack["yupay_brand"], ff_id), 8)
-        except Exception as e:  # checker down: never block the sale on it
-            logging.warning("YuPay validate failed: %s", e)
-            v = {"status": "error"}
-        if v.get("status") == "invalid":
-            game = esc(pack["game"] or "Free Fire (CIS)")
-            if v.get("reason") == "wrong_region":
-                await msg.answer(f"❌ Bu akkaunt boshqa server (region)da. Biz faqat <b>{game}</b> "
-                                 "uchun to'ldiramiz.\nID'ni tekshirib, qaytadan yuboring:")
-            else:
-                await msg.answer(f"❌ Bunday {game} ID topilmadi. Tekshirib, qaytadan yuboring:")
+    res = await check_player(pack, ff_id, extra)
+    if res["error"]:
+        if res["kind"] == "missing":
+            await msg.answer(res["error"], reply_markup=main_kb(user.id))
+            await state.clear()
+        elif res["kind"] == "format":
+            await msg.answer(res["error"] + " Qaytadan yuboring:", reply_markup=CANCEL_KB)
+        else:
+            await msg.answer(res["error"] + " Qaytadan yuboring:")
             if fields:  # came from the Mini App form: start over there
                 await state.clear()
                 await msg.answer("Do'konni qayta oching 👇", reply_markup=main_kb(user.id))
-            return
-        if v.get("status") == "valid":
-            player_name = v.get("name")
+        return
+    ff_id, extra, player_name = res["ff_id"], res["extra"], res["player_name"]
     await state.update_data(ff_id=ff_id, player_name=player_name,
                             extra=json.dumps(extra, ensure_ascii=False) if extra else None)
     await state.set_state(Buy.receipt)
@@ -839,21 +860,24 @@ async def pay_with_balance(bot: Bot, user, chat_id: int, state: FSMContext) -> b
             "Hisobni to'ldiring yoki kartaga to'lab chek yuboring."))
         return False
     await state.clear()
+    await announce_balance_order(bot, chat_id, user.id, order_id, pack)
+    return True
+
+
+async def announce_balance_order(bot: Bot, chat_id: int, user_id: int, order_id: int, pack):
     auto = bool(yp and pack["yupay_sku_id"])
-    await bot.send_message(chat_id, (
-        f"✅ Buyurtma <b>#{order_id}</b> balansdan to'landi!\n"
-        f"👛 Qolgan balans: {som(db.balance(user.id))}\n"
-        + (f"⚡ {item_word(pack).capitalize()} yuborilmoqda, 1–5 daqiqada tushadi." if auto
-           else f"{item_word(pack).capitalize()} tez orada yuboriladi.")), reply_markup=main_kb(user.id))
-    o = db.order(order_id)
-    for admin in ADMIN_IDS:
-        try:
-            await bot.send_message(admin, "🆕 " + order_text(o), reply_markup=admin_kb(order_id, "paid"))
-        except Exception as e:
-            logging.warning("Could not notify admin %s: %s", admin, e)
+    try:
+        await bot.send_message(chat_id, (
+            f"✅ Buyurtma <b>#{order_id}</b> balansdan to'landi!\n"
+            f"👛 Qolgan balans: {som(db.balance(user_id))}\n"
+            + (f"⚡ {item_word(pack).capitalize()} yuborilmoqda, 1–5 daqiqada tushadi." if auto
+               else f"{item_word(pack).capitalize()} tez orada yuboriladi.")),
+            reply_markup=main_kb(user_id))
+    except Exception as e:  # the order is paid: deliver it even if this message fails
+        logging.warning("Could not notify user %s: %s", user_id, e)
+    await _to_admins(bot, "🆕 " + order_text(db.order(order_id)), admin_kb(order_id, "paid"))
     if auto:
         start_delivery(bot, order_id)
-    return True
 
 
 @router.callback_query(F.data == "paybal")
@@ -2790,6 +2814,7 @@ async def main():
             asyncio.create_task(sms_loop(bot))
         else:
             logging.warning("SMS_AUTO is on but the card's last 4 digits are unknown")
+    await api.start(sys.modules[__name__], bot)
     await dp.start_polling(bot)
 
 

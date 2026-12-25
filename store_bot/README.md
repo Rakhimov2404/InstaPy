@@ -191,3 +191,12 @@ The Mini App shows a game picker and asks for exactly the fields each game needs
 3. Pul qaytarish CLICK kabinetidan qilinadi (bot qaytara olmaydi).
 
 Eslatma: Telegram raqamli tovarlarni faqat Stars bilan sotishga ruxsat beradi; CLICK yoqilsa bot cheklanishi mumkin.
+
+## Mini App ichida to'lov (ID tekshirish, balans, karta, CLICK, chek)
+
+Mini App botga `api.py` orqali ulanadi. Bot faqat telefonning o'zida (127.0.0.1:8765) tinglaydi,
+`termux_start.sh` esa bepul Cloudflare tunnel ochib, manzilni `tunnel.url` ga yozadi.
+
+Bir marta:  `pkg install -y cloudflared`  keyin `termux_start.sh` ni ishga tushiring va botga
+/start yozing. Tunnel ishlamasa, do'kon eski usulda (chat orqali) ishlayveradi.
+O'chirish: `.env` da `API_PORT=0`.
