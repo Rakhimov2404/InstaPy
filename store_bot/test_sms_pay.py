@@ -36,6 +36,24 @@ CI = [
 ]
 
 
+def test_two_cards():
+    """Each card keeps its own verified balance, so a second card never breaks the first."""
+    from db import DB
+    db = DB(os.path.join(TMP, "two.db"))
+    other = lambda n, bal, t: sms(
+        f"Kirim: X, UZ,15.12.26 16:{t:02d},karta ***7253. Miqdor:{n:.2f} UZS. "
+        f"Qoldiq:{bal:.2f} UZS", f"2026-12-15 16:{t:02d}:00", "CARDINFO")
+    first = [credit(100, 1000, 1), other(100, 5000, 2)]
+    for card, ns in (("9640", ""), ("7253", ":2")):
+        assert sms_pay.scan(db, first, card, ns) == []  # old SMS never pay
+    rows = first + [credit(200, 1200, 3), other(300, 5300, 4)]
+    a = sms_pay.scan(db, rows, "9640", "")
+    b = sms_pay.scan(db, rows, "7253", ":2")
+    assert [(c.amount, c.trusted) for c in a] == [(200, True)]
+    assert [(c.amount, c.trusted) for c in b] == [(300, True)]
+    assert sms_pay.resync(db, b[0].sms.key) and sms_pay.resync(db, a[0].sms.key)
+
+
 def test_cardinfo():
     s = sms_pay.parse(CI[1])
     assert (s.card, s.credit, s.balance, s.change) == ("7253", 114863040, 115217563, None), s
@@ -189,6 +207,7 @@ async def test_flow():
 
 if __name__ == "__main__":
     test_parse()
+    test_two_cards()
     test_cardinfo()
     asyncio.run(test_flow())
     print("OK")

@@ -85,10 +85,11 @@ async def main():
             line(False, f"Avto-to'lov: SMS fayli {int((time.time() - age) // 60)} daqiqadan "
                         "beri yangilanmagan — sms_feed.sh to'xtagan")
         else:
-            mine = [r for r in rows if sms_pay.parse(str(r["body"])).card == B.SMS_CARD]
-            line(bool(mine), f"Avto-to'lov: karta *{B.SMS_CARD}, {B.SMS_SENDER} dan "
-                 f"{len(mine)} ta SMS o'qildi" + ("" if mine else
-                 " — karta raqami yoki SMS_SENDER to'g'rimi?"))
+            for card, _ in B.SMS_CARDS:
+                mine = [r for r in rows if sms_pay.parse(str(r["body"])).card == card]
+                line(bool(mine), f"Avto-to'lov: karta *{card}, {B.SMS_SENDER} dan "
+                     f"{len(mine)} ta SMS o'qildi" + ("" if mine else
+                     " — bu kartaning bank SMS'i hali kelmagan"))
     # Telegram Stars
     if B.STARS_RATE > 0:
         p = next(iter(B.db.packs(None)), None)

@@ -100,23 +100,23 @@ class Credit:
     reason: str = ""
 
 
-def scan(db, rows: list[dict], card: str) -> list[Credit]:
+def scan(db, rows: list[dict], card: str, ns: str = "") -> list[Credit]:
     """Walk new SMS in order, keep the verified card balance, return new credits.
 
     The first scan only learns the balance and marks everything seen, so old SMS
     never pay for new orders. A message whose numbers do not add up never moves the
     verified balance (else one fake SMS would make the next fake one look right);
     an admin confirming the newest such credit re-syncs it (resync())."""
-    first = db.kv_get("sms_ready") is None
-    last = db.kv_get("sms_balance")
+    first = db.kv_get("sms_ready" + ns) is None
+    last = db.kv_get("sms_balance" + ns)
     last = int(last) if last is not None else None
     out = []
     for r in rows:
         s = parse(str(r["body"]))
         if s.card != card or not db.sms_new(s.key):
             continue
-        db.kv_set("sms_last_key", s.key)
-        db.kv_set("sms_last_balance", s.balance)
+        db.kv_set("sms_last_key" + ns, s.key)
+        db.kv_set("sms_last_balance" + ns, s.balance)
         if first or last is None:
             last = s.balance
             if s.credit is not None and not first:
@@ -136,16 +136,18 @@ def scan(db, rows: list[dict], card: str) -> list[Credit]:
         elif s.balance in (last - s.change, last + s.change):  # payment out, or a refund
             last = s.balance
     if last is not None:
-        db.kv_set("sms_balance", last)
+        db.kv_set("sms_balance" + ns, last)
     if first:
-        db.kv_set("sms_ready", "1")
+        db.kv_set("sms_ready" + ns, "1")
     return out
 
 
 def resync(db, sms_key: str) -> bool:
-    """An admin confirmed the credit in `sms_key`: if it is the newest card SMS,
+    """An admin confirmed the credit in `sms_key`: if it is the newest SMS of its card,
     trust its balance from now on (re-syncs after a missed bank SMS)."""
-    if db.kv_get("sms_last_key") != sms_key or db.kv_get("sms_last_balance") is None:
-        return False
-    db.kv_set("sms_balance", db.kv_get("sms_last_balance"))
-    return True
+    for ns in ("", ":2"):  # first and second card
+        if (db.kv_get("sms_last_key" + ns) == sms_key
+                and db.kv_get("sms_last_balance" + ns) is not None):
+            db.kv_set("sms_balance" + ns, db.kv_get("sms_last_balance" + ns))
+            return True
+    return False

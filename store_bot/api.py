@@ -232,8 +232,7 @@ class Api:
             self.checkouts[key] = (pid, amount, time.time())
         return {"ok": True, "pay_id": pid, "amount": amount if B.SMS_AUTO else base,
                 "auto": B.SMS_AUTO,
-                "card": {"number": B.CARD_NUMBER, "owner": B.CARD_OWNER, "bank": B.CARD_BANK,
-                         "phone": B.CARD_PHONE}}
+                "cards": B.cards()}
 
     def own_payment(self, uid: int, pid):
         try:

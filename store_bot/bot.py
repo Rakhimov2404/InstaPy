@@ -56,6 +56,9 @@ CARD_NUMBER = os.environ.get("CARD_NUMBER", "0000 0000 0000 0000")
 CARD_OWNER = os.environ.get("CARD_OWNER", "")
 CARD_BANK = os.environ.get("CARD_BANK", "")
 CARD_PHONE = os.environ.get("CARD_PHONE", "")
+CARD2_NUMBER = os.environ.get("CARD2_NUMBER", "").strip()  # optional second card
+CARD2_OWNER = os.environ.get("CARD2_OWNER", "").strip() or CARD_OWNER
+CARD2_BANK = os.environ.get("CARD2_BANK", "").strip()
 SUPPORT = os.environ.get("SUPPORT_USERNAME", "")
 INSTAGRAM = os.environ.get("INSTAGRAM", "")
 SHOP_NAME = os.environ.get("SHOP_NAME", "Rakhimov Store")
@@ -79,6 +82,9 @@ SMS_SENDER = os.environ.get("SMS_SENDER", "13131,CARDINFO").strip()
 SMS_FILE = os.environ.get("SMS_FILE", "sms.json").strip()
 SMS_CARD = (os.environ.get("SMS_CARD_LAST4", "").strip()
             or "".join(ch for ch in CARD_NUMBER if ch.isdigit())[-4:])
+SMS_CARD2 = "".join(ch for ch in CARD2_NUMBER if ch.isdigit())[-4:]
+# (last 4 digits, suffix of that card's verified-balance keys in the database)
+SMS_CARDS = [(c, ns) for c, ns in ((SMS_CARD, ""), (SMS_CARD2, ":2")) if len(c) == 4]
 SMS_POLL_SECONDS = int(os.environ.get("SMS_POLL_SECONDS", "10"))
 PAY_TAIL_MAX = int(os.environ.get("PAY_TAIL_MAX", "300"))     # unique tail: 1..300 so'm
 PAY_UNIQUE_HOURS = int(os.environ.get("PAY_UNIQUE_HOURS", "24"))
@@ -336,6 +342,8 @@ def webapp_url(user_id: int, game: str | None = None) -> str:
             "k": [CARD_NUMBER, CARD_OWNER, CARD_BANK, CARD_PHONE],
             "t": [[t["id"], t["amount"], t["status"], t["created_at"]]
                   for t in db.user_topups(user_id, 5)]}
+    if CARD2_NUMBER:
+        data["k2"] = [CARD2_NUMBER, CARD2_OWNER, CARD2_BANK]
     if api.public_url():  # lets the Mini App check IDs and take payment by itself
         data["a"] = api.public_url()
         data["x"] = api.make_token(BOT_TOKEN, user_id)
@@ -837,11 +845,23 @@ def auto_pay_text(amount: int) -> str:
     )
 
 
+def cards() -> list[dict]:
+    """The cards customers can pay to."""
+    out = [{"number": CARD_NUMBER, "owner": CARD_OWNER, "bank": CARD_BANK, "phone": CARD_PHONE}]
+    if CARD2_NUMBER:
+        out.append({"number": CARD2_NUMBER, "owner": CARD2_OWNER, "bank": CARD2_BANK, "phone": ""})
+    return out
+
+
 def card_text() -> str:
-    bank = f" ({esc(CARD_BANK)})" if CARD_BANK else ""
-    owner = f"\n👤 {esc(CARD_OWNER)}" if CARD_OWNER else ""
-    phone = f"\n📱 Ulangan raqam: {esc(CARD_PHONE)}" if CARD_PHONE else ""
-    return f"💳 Karta{bank}: <code>{esc(CARD_NUMBER)}</code>{owner}{phone}"
+    parts = []
+    for c in cards():
+        bank = f" ({esc(c['bank'])})" if c["bank"] else ""
+        owner = f"\n👤 {esc(c['owner'])}" if c["owner"] else ""
+        phone = f"\n📱 Ulangan raqam: {esc(c['phone'])}" if c["phone"] else ""
+        parts.append(f"💳 Karta{bank}: <code>{esc(c['number'])}</code>{owner}{phone}")
+    head = "Istalgan bitta kartaga to'lang:\n\n" if len(parts) > 1 else ""
+    return head + "\n\n".join(parts)
 
 
 async def pay_with_balance(bot: Bot, user, chat_id: int, state: FSMContext) -> bool:
@@ -2767,7 +2787,8 @@ async def sms_loop(bot: Bot):
                 if warned:
                     warned = False
                     await _to_admins(bot, "✅ Bank SMS'lari yana o'qilyapti, avto-to'lov ishlayapti.")
-                for credit in sms_pay.scan(db, rows, SMS_CARD):
+                for credit in [c for card, ns in SMS_CARDS
+                               for c in sms_pay.scan(db, rows, card, ns)]:
                     await handle_credit(bot, credit)
         except Exception:
             logging.exception("SMS loop error")
@@ -2810,7 +2831,7 @@ async def main():
     asyncio.create_task(catalog_loop())
     asyncio.create_task(backup_loop())
     if SMS_AUTO:
-        if len(SMS_CARD) == 4:
+        if SMS_CARDS:
             asyncio.create_task(sms_loop(bot))
         else:
             logging.warning("SMS_AUTO is on but the card's last 4 digits are unknown")
