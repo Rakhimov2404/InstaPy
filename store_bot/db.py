@@ -178,6 +178,30 @@ class DB:
                 CREATE INDEX IF NOT EXISTS star_payments_order ON star_payments(order_id);
                 """
             )
+            c.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS click_payments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    username TEXT,
+                    pack_id INTEGER NOT NULL,
+                    pack_title TEXT NOT NULL,
+                    price INTEGER NOT NULL,          -- so'm the invoice asks
+                    ff_id TEXT NOT NULL,
+                    player_name TEXT,
+                    extra TEXT,
+                    nonce TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'invoiced',
+                        -- invoiced / paid / expired / orphan
+                    charge_id TEXT UNIQUE,           -- telegram_payment_charge_id
+                    provider_charge_id TEXT,         -- Click's own payment id, for refunds
+                    order_id INTEGER,
+                    card_payment_id INTEGER,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                """
+            )
             if "stars" not in [r[1] for r in c.execute("PRAGMA table_info(packs)")]:
                 c.execute("ALTER TABLE packs ADD COLUMN stars INTEGER")  # manual Stars price
             c.execute("CREATE INDEX IF NOT EXISTS packs_game ON packs(active, game)")
@@ -760,6 +784,9 @@ class DB:
             conn.execute("UPDATE star_payments SET status = 'expired', updated_at = ? "
                          "WHERE user_id = ? AND status = 'invoiced' AND pack_id = ? AND ff_id = ?",
                          (now, sp["user_id"], sp["pack_id"], sp["ff_id"]))
+            conn.execute("UPDATE click_payments SET status = 'expired', updated_at = ? "
+                         "WHERE user_id = ? AND status = 'invoiced' AND pack_id = ? AND ff_id = ?",
+                         (now, sp["user_id"], sp["pack_id"], sp["ff_id"]))
             conn.execute("COMMIT")
             return order_id, True
         except Exception:
@@ -818,6 +845,86 @@ class DB:
         with closing(self._conn()) as c, c:
             return c.execute("UPDATE packs SET stars = ? WHERE id = ?",
                              (stars, pack_id)).rowcount > 0
+
+    def new_click_invoice(self, user_id, username, pack, ff_id, player_name=None,
+                          extra=None, card_payment_id=None) -> int:
+        now, nonce = int(time.time()), secrets.token_hex(8)
+        with closing(self._conn()) as c, c:
+            return c.execute(
+                """INSERT INTO click_payments (user_id, username, pack_id, pack_title, price,
+                       ff_id, player_name, extra, nonce, card_payment_id, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (user_id, username, pack["id"], pack["title"], pack["price"], ff_id,
+                 player_name, extra, nonce, card_payment_id, now, now)).lastrowid
+
+    def click_payment(self, cp_id: int):
+        with closing(self._conn()) as c:
+            return c.execute("SELECT * FROM click_payments WHERE id = ?", (cp_id,)).fetchone()
+
+    def click_by_order(self, order_id: int):
+        with closing(self._conn()) as c:
+            return c.execute("SELECT * FROM click_payments WHERE order_id = ?",
+                             (order_id,)).fetchone()
+
+    def settle_click_payment(self, cp_id: int, nonce: str, user_id: int, price: int,
+                             charge_id: str, provider_charge_id: str):
+        """Same contract as settle_star_payment: (order_id, new) or None on a mismatch."""
+        now = int(time.time())
+        conn = self._conn()
+        conn.isolation_level = None
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            dup = conn.execute("SELECT order_id FROM click_payments WHERE charge_id = ?",
+                               (charge_id,)).fetchone()
+            if dup:
+                conn.execute("ROLLBACK")
+                return dup[0], False
+            cp = conn.execute("SELECT * FROM click_payments WHERE id = ?", (cp_id,)).fetchone()
+            if (not cp or cp["status"] != "invoiced" or cp["nonce"] != nonce
+                    or cp["user_id"] != user_id or cp["price"] != price):
+                conn.execute("ROLLBACK")
+                return None
+            if cp["card_payment_id"]:
+                card = conn.execute("SELECT status FROM payments WHERE id = ?",
+                                    (cp["card_payment_id"],)).fetchone()
+                if card and card["status"] == "matched":
+                    conn.execute("ROLLBACK")
+                    return None
+                conn.execute("UPDATE payments SET status = 'closed', updated_at = ? "
+                             "WHERE id = ? AND status = 'waiting'", (now, cp["card_payment_id"]))
+            order_id = conn.execute(
+                """INSERT INTO orders (user_id, username, pack_id, pack_title, price, ff_id,
+                       receipt_file_id, status, created_at, updated_at, player_name, paid_with,
+                       extra)
+                   VALUES (?, ?, ?, ?, ?, ?, NULL, 'paid', ?, ?, ?, 'click', ?)""",
+                (cp["user_id"], cp["username"], cp["pack_id"], cp["pack_title"], cp["price"],
+                 cp["ff_id"], now, now, cp["player_name"], cp["extra"])).lastrowid
+            conn.execute("UPDATE click_payments SET status = 'paid', charge_id = ?, "
+                         "provider_charge_id = ?, order_id = ?, updated_at = ? WHERE id = ?",
+                         (charge_id, provider_charge_id, order_id, now, cp_id))
+            for table in ("click_payments", "star_payments"):
+                conn.execute(f"UPDATE {table} SET status = 'expired', updated_at = ? "
+                             "WHERE user_id = ? AND status = 'invoiced' AND pack_id = ? "
+                             "AND ff_id = ?", (now, cp["user_id"], cp["pack_id"], cp["ff_id"]))
+            conn.execute("COMMIT")
+            return order_id, True
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+    def log_orphan_click_payment(self, user_id, username, price: int, charge_id: str,
+                                 provider_charge_id: str, payload: str) -> None:
+        now = int(time.time())
+        with closing(self._conn()) as c, c:
+            c.execute(
+                """INSERT OR IGNORE INTO click_payments (user_id, username, pack_id, pack_title,
+                       price, ff_id, nonce, status, charge_id, provider_charge_id, created_at,
+                       updated_at)
+                   VALUES (?, ?, 0, ?, ?, '', '', 'orphan', ?, ?, ?, ?)""",
+                (user_id, username, "Mos kelmagan to'lov: " + payload[:60], price, charge_id,
+                 provider_charge_id, now, now))
 
     def user_payments(self, user_id: int, limit: int = 15):
         """Card, balance and Stars payments of one customer, newest first."""

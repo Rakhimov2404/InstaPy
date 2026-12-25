@@ -183,3 +183,11 @@ rounded up to 500 so'm. Run it again any time: new items are added, removed ones
 your own prices kept. `/yupay_import 20 qayta` reprices every imported pack at 20 %.
 The Mini App shows a game picker and asks for exactly the fields each game needs
 (for example Mobile Legends: player ID and zone ID).
+
+## CLICK (Telegram Payments)
+
+1. @BotFather -> /mybots -> bot -> Payments -> CLICK. Avval TEST tokenni oling.
+2. `.env` ga: `CLICK_PROVIDER_TOKEN=...` (maxfiy) va botni qayta ishga tushiring.
+3. Pul qaytarish CLICK kabinetidan qilinadi (bot qaytara olmaydi).
+
+Eslatma: Telegram raqamli tovarlarni faqat Stars bilan sotishga ruxsat beradi; CLICK yoqilsa bot cheklanishi mumkin.
