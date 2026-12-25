@@ -87,6 +87,8 @@ STARS_INVOICE_HOURS = int(os.environ.get("STARS_INVOICE_HOURS", "24"))
 # CLICK through Telegram Payments: the token @BotFather gives under Payments -> CLICK.
 # Empty: no CLICK button at all. Secret, .env only.
 CLICK_TOKEN = os.environ.get("CLICK_PROVIDER_TOKEN", "").strip()
+# A TEST token takes no real money: only admins see the button and nothing is bought at YuPay.
+CLICK_TEST = ":TEST:" in CLICK_TOKEN
 BACKUP_DIR = os.environ.get("BACKUP_DIR", "backups").strip()
 BACKUP_KEEP = int(os.environ.get("BACKUP_KEEP", "14"))
 
@@ -756,7 +758,7 @@ async def process_ff_id(msg: Message, state: FSMContext, pack_id: int, ff_id: st
     star_row = ([[InlineKeyboardButton(text=f"⭐ Stars bilan to'lash · {stars} ⭐",
                                        callback_data="stars")]] if stars else [])
     click_row = ([[InlineKeyboardButton(text=f"🔵 CLICK bilan to'lash · {som(pack['price'])}",
-                                        callback_data="click")]] if CLICK_TOKEN else [])
+                                        callback_data="click")]] if click_allowed(user.id) else [])
     if bal >= pack["price"]:
         await msg.answer(
             head + f"Balansdan bir bosishda to'lang — {item_word(pack)} darhol yuboriladi 👇\n"
@@ -1656,6 +1658,10 @@ CLICK_PAYLOAD = "tc"
 CLICK_INVOICE_HOURS = 24
 
 
+def click_allowed(user_id: int) -> bool:
+    return bool(CLICK_TOKEN) and (not CLICK_TEST or is_admin(user_id))
+
+
 def click_note(o) -> str:
     cp = db.click_by_order(o["id"])
     return f" (🔵 CLICK {esc(cp['provider_charge_id'])})" if cp else " (🔵 CLICK)"
@@ -1678,7 +1684,7 @@ async def click_cb(cb: CallbackQuery, state: FSMContext, bot: Bot):
         return
     data = await state.get_data()
     pack = db.pack(data.get("pack_id") or 0)
-    if not CLICK_TOKEN or not pack or not data.get("ff_id"):
+    if not click_allowed(cb.from_user.id) or not pack or not data.get("ff_id"):
         await cb.answer("CLICK bilan to'lab bo'lmaydi", show_alert=True)
         return
     card = db.payment(data["payment_id"]) if data.get("payment_id") else None
@@ -1716,7 +1722,9 @@ async def click_pre_checkout(q: PreCheckoutQuery):
     cp_id, nonce = _parse_click(q.invoice_payload)
     cp = db.click_payment(cp_id) if cp_id else None
     error = None
-    if q.currency != "UZS" or not cp or cp["nonce"] != nonce or cp["user_id"] != q.from_user.id:
+    if not click_allowed(q.from_user.id):
+        error = "CLICK bilan to'lov o'chirilgan."
+    elif q.currency != "UZS" or not cp or cp["nonce"] != nonce or cp["user_id"] != q.from_user.id:
         error = "Hisob-faktura topilmadi. Buyurtmani qaytadan bering."
     elif cp["status"] != "invoiced":
         error = "Bu buyurtma allaqachon to'langan yoki bekor qilingan."
@@ -1769,7 +1777,11 @@ async def click_paid(msg: Message, bot: Bot):
             logging.warning("Could not clear checkout of %s: %s", uid, e)
     o = db.order(order_id)
     pack = db.any_pack(o["pack_id"])
-    auto = bool(yp and pack and pack["yupay_sku_id"])
+    auto = bool(yp and pack and pack["yupay_sku_id"]) and not CLICK_TEST
+    if CLICK_TEST:
+        await msg.answer(f"🧪 Sinov to'lovi o'tdi: buyurtma <b>#{order_id}</b>. Haqiqiy pul "
+                         "olinmadi, tovar yuborilmaydi.", reply_markup=main_kb(uid))
+        return
     await msg.answer(
         f"✅ {som(price)} qabul qilindi! Buyurtma <b>#{order_id}</b> to'landi.\n"
         + (f"⚡ {item_word(pack).capitalize()} yuborilmoqda, 1–5 daqiqada tushadi."

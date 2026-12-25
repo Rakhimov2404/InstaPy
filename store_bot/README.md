@@ -186,7 +186,7 @@ The Mini App shows a game picker and asks for exactly the fields each game needs
 
 ## CLICK (Telegram Payments)
 
-1. @BotFather -> /mybots -> bot -> Payments -> CLICK. Avval TEST tokenni oling.
+1. @BotFather -> /mybots -> bot -> Payments -> CLICK. Avval TEST tokenni oling: tugma faqat adminga chiqadi, tovar yuborilmaydi.
 2. `.env` ga: `CLICK_PROVIDER_TOKEN=...` (maxfiy) va botni qayta ishga tushiring.
 3. Pul qaytarish CLICK kabinetidan qilinadi (bot qaytara olmaydi).
 

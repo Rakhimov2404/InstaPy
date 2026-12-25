@@ -12,7 +12,7 @@ os.chdir(TMP)
 sys.path.insert(0, HERE)
 os.environ.update(BOT_TOKEN="1:test", ADMIN_IDS="111", CARD_NUMBER="9860 0000 0000 9640",
                   SMS_AUTO="1", DB_PATH=os.path.join(TMP, "t.db"), YUPAY_KEY="",
-                  STARS_RATE="150", CLICK_PROVIDER_TOKEN="1:TEST:x")
+                  STARS_RATE="150", CLICK_PROVIDER_TOKEN="1:LIVE:x")
 
 import bot as B  # noqa: E402
 
@@ -77,6 +77,11 @@ async def main():
     await B.click_paid(m, bot)
     assert len(B.db.user_orders(USER)) == 1 and "mos kelmadi" in m.answers[0]
     assert any("click-c2" in t for _, t in bot.sent)
+    B.CLICK_TEST = True  # a test token: admins only, no real delivery
+    assert not B.click_allowed(USER) and B.click_allowed(111)
+    q = Query(payload, amount)
+    await B.click_pre_checkout(q)
+    assert q.ok is False
     print("CLICK testlari o'tdi ✅")
 
 
