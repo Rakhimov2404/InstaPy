@@ -1,0 +1,33 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;width:1024px;height:1024px;overflow:hidden;background:#050c22;font-family:"DejaVu Sans",Arial,sans-serif}
+.ring{position:absolute;inset:28px;border-radius:50%;background:linear-gradient(135deg,#fff1b8,#f5c542 35%,#a8781a 65%,#ffe08a)}
+.inner{position:absolute;inset:42px;border-radius:50%;background:radial-gradient(circle at 50% 40%,#1f428a 0%,#0c1c45 50%,#050c22 100%)}
+.glow{position:absolute;left:262px;top:120px;width:500px;height:500px;border-radius:50%;background:radial-gradient(circle,#6fd3ff44,#0000 65%)}
+svg{position:absolute}
+.t{position:absolute;width:100%;text-align:center;font-weight:900}
+.t1{top:640px;font-size:120px;letter-spacing:4px;background:linear-gradient(180deg,#fff4c4,#f5c542 55%,#b8861f);-webkit-background-clip:text;color:transparent}
+.t2{top:785px;font-size:58px;color:#e8eefc;letter-spacing:14px;padding-left:14px;font-size:52px}
+.s{position:absolute;color:#fff;opacity:.85}
+</style></head><body>
+<div class="ring"></div><div class="inner"></div><div class="glow"></div>
+<svg width="460" height="460" viewBox="0 0 100 100" style="left:282px;top:130px">
+ <defs>
+  <linearGradient id="a" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e6fbff"/><stop offset="1" stop-color="#5fc6ff"/></linearGradient>
+  <linearGradient id="b" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3aa8ff"/><stop offset="1" stop-color="#0b4fc2"/></linearGradient>
+  <linearGradient id="c" x1="1" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8fe0ff"/><stop offset="1" stop-color="#1676e0"/></linearGradient>
+  <linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff4c4"/><stop offset=".5" stop-color="#f5c542"/><stop offset="1" stop-color="#c08a1e"/></linearGradient>
+ </defs>
+ <g stroke="#f5c542" stroke-width="1.2" stroke-linejoin="round">
+  <polygon points="16,32 28,18 60,18 72,32" fill="url(#a)"/>
+  <polygon points="28,18 36,32 44,18" fill="#bff0ff"/>
+  <polygon points="44,18 52,32 60,18" fill="#bff0ff"/>
+  <polygon points="16,32 44,86 36,32" fill="url(#c)"/>
+  <polygon points="36,32 44,86 52,32" fill="url(#a)"/>
+  <polygon points="52,32 44,86 72,32" fill="url(#b)"/>
+ </g>
+ <polygon points="32,22 38,22 34,28" fill="#fff" opacity=".8"/>
+ <polygon points="76,30 60,58 70,58 62,84 86,50 75,50 84,30" fill="url(#g)" stroke="#050c22" stroke-width="2.2" stroke-linejoin="round"/>
+</svg>
+<div class="s" style="left:230px;top:180px;font-size:40px">✦</div><div class="s" style="left:255px;top:520px;font-size:30px">✦</div><div class="s" style="left:770px;top:150px;font-size:34px">✦</div>
+<div class="t t1">TEZ DONAT</div><div class="t t2">GAME TOP-UP</div>
+</body></html>

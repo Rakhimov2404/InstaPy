@@ -119,3 +119,6 @@ Pipfile.lock
 
 # Instances
 z_*
+tunnel.url
+tunnel.log
+.env.bak
