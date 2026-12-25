@@ -1729,8 +1729,9 @@ async def send_click_invoice(bot: Bot, chat_id: int, cp, title: str, description
         )
     except TelegramBadRequest as e:  # e.g. below Telegram's minimum amount, or a bad token
         logging.warning("CLICK invoice refused: %s", e)
+        why = f"\n\n🛠 Sabab (faqat adminga): <code>{esc(e.message)}</code>" if is_admin(chat_id) else ""
         await bot.send_message(chat_id, "❌ Bu summaga CLICK hisobi ochilmadi. "
-                                        "Kartaga o'tkazib to'lang.")
+                                        "Kartaga o'tkazib to'lang." + why)
 
 
 @router.callback_query(F.data == "clicktu")
