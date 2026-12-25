@@ -121,3 +121,4 @@ Pipfile.lock
 z_*
 tunnel.url
 tunnel.log
+.env.bak
