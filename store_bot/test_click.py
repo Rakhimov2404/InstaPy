@@ -77,11 +77,28 @@ async def main():
     await B.click_paid(m, bot)
     assert len(B.db.user_orders(USER)) == 1 and "mos kelmadi" in m.answers[0]
     assert any("click-c2" in t for _, t in bot.sent)
+    top = B.db.click_payment(B.db.new_click_invoice(
+        USER, "buyer", {"id": 0, "title": "Balans", "price": 20000}, ""))
+    tp, ta = f"tc:{top['id']}:{top['nonce']}", 2000000
+    q = Query(tp, ta)
+    await B.click_pre_checkout(q)
+    assert q.ok is True
+    await B.click_paid(Msg(tp, ta, "c3"), bot)
+    await B.click_paid(Msg(tp, ta, "c3"), bot)
+    assert B.db.balance(USER) == 20000 and len(B.db.user_orders(USER)) == 1
+    assert [r["method"] for r in B.db.user_payments(USER) if r["kind"] == "topup"] == ["click"]
+
     B.CLICK_TEST = True  # a test token: admins only, no real delivery
     assert not B.click_allowed(USER) and B.click_allowed(111)
     q = Query(payload, amount)
     await B.click_pre_checkout(q)
     assert q.ok is False
+    top = B.db.click_payment(B.db.new_click_invoice(
+        111, "admin", {"id": 0, "title": "Balans", "price": 20000}, ""))
+    m = Msg(f"tc:{top['id']}:{top['nonce']}", 2000000, "c4")
+    m.from_user = NS(id=111, username="admin")
+    await B.click_paid(m, bot)
+    assert B.db.balance(111) == 0 and "Sinov" in m.answers[0]
     print("CLICK testlari o'tdi ✅")
 
 

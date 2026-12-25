@@ -1503,11 +1503,22 @@ async def ask_topup_receipt(msg: Message, state: FSMContext, amount: int):
             f"➕ <b>Hisobni to'ldirish</b>\n\n{card_text()}" + auto_pay_text(pay_amount)
             + f"\n\nBalansingizga o'tkazgan summangiz to'liq ({som(pay_amount)}) tushadi.",
             reply_markup=CANCEL_KB)
+        await offer_click_topup(msg, amount)
         return
     await msg.answer(
         f"➕ <b>Hisobni to'ldirish: {som(amount)}</b>\n\n{card_text()}\n\n"
         f"Aynan <b>{som(amount)}</b> o'tkazing va <b>chek rasmini</b> shu yerga yuboring 📸\n"
         "Tekshirilgach summa balansingizga tushadi.", reply_markup=CANCEL_KB)
+    await offer_click_topup(msg, amount)
+
+
+async def offer_click_topup(msg: Message, amount: int):
+    if click_allowed(msg.chat.id):
+        await msg.answer("🔵 Yoki <b>CLICK</b> bilan to'lang — chek kerak emas, summa darhol "
+                         "balansingizga tushadi.",
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                             text=f"🔵 CLICK bilan to'ldirish · {som(amount)}",
+                             callback_data="clicktu")]]))
 
 
 @router.callback_query(F.data.startswith("bal:amt:"))
@@ -1700,21 +1711,52 @@ async def click_cb(cb: CallbackQuery, state: FSMContext, bot: Bot):
             data.get("player_name"), data.get("extra"), data.get("payment_id")))
         await state.update_data(click_id=cp["id"])
     who = data["ff_id"] + (f" ({data['player_name']})" if data.get("player_name") else "")
+    await send_click_invoice(
+        bot, cb.message.chat.id, cp, pack["title"],
+        f"{pack['game'] or 'Free Fire'} · ID: {who}. To'lovdan so'ng avtomatik yuboriladi.")
+
+
+async def send_click_invoice(bot: Bot, chat_id: int, cp, title: str, description: str):
     try:
         await bot.send_invoice(
-            cb.message.chat.id,
-            title=pack["title"][:32],
-            description=(f"{pack['game'] or 'Free Fire'} · ID: {who}. "
-                         "To'lovdan so'ng avtomatik yuboriladi.")[:255],
+            chat_id,
+            title=title[:32],
+            description=description[:255],
             payload=f"{CLICK_PAYLOAD}:{cp['id']}:{cp['nonce']}",
             provider_token=CLICK_TOKEN,
             currency="UZS",
-            prices=[LabeledPrice(label=pack["title"][:32], amount=cp["price"] * 100)],
+            prices=[LabeledPrice(label=title[:32], amount=cp["price"] * 100)],
         )
     except TelegramBadRequest as e:  # e.g. below Telegram's minimum amount, or a bad token
         logging.warning("CLICK invoice refused: %s", e)
-        await bot.send_message(cb.message.chat.id, "❌ Bu summaga CLICK hisobi ochilmadi. "
-                                                   "Kartaga o'tkazib to'lang.")
+        await bot.send_message(chat_id, "❌ Bu summaga CLICK hisobi ochilmadi. "
+                                        "Kartaga o'tkazib to'lang.")
+
+
+@router.callback_query(F.data == "clicktu")
+async def click_topup_cb(cb: CallbackQuery, state: FSMContext, bot: Bot):
+    if await state.get_state() != Topup.receipt.state:
+        await cb.answer("So'rov eskirgan, summani qaytadan tanlang", show_alert=True)
+        return
+    data = await state.get_data()
+    amount = data.get("topup_amount")
+    if not click_allowed(cb.from_user.id) or not amount:
+        await cb.answer("CLICK bilan to'lab bo'lmaydi", show_alert=True)
+        return
+    card = db.payment(data["payment_id"]) if data.get("payment_id") else None
+    if card and card["status"] == "matched":
+        await cb.answer("Bu summa karta orqali allaqachon tushgan ✅", show_alert=True)
+        return
+    await cb.answer()
+    cp = db.click_payment(data["click_id"]) if data.get("click_id") else None
+    if not (cp and cp["status"] == "invoiced" and cp["pack_id"] == 0 and cp["price"] == amount):
+        cp = db.click_payment(db.new_click_invoice(
+            cb.from_user.id, cb.from_user.username,
+            {"id": 0, "title": "Balansni to'ldirish", "price": amount}, "",
+            card_payment_id=data.get("payment_id")))
+        await state.update_data(click_id=cp["id"])
+    await send_click_invoice(bot, cb.message.chat.id, cp, "Balansni to'ldirish",
+                             f"Hisobingizga {som(amount)} tushadi.")
 
 
 @pay_router.pre_checkout_query(F.invoice_payload.startswith(CLICK_PAYLOAD + ":"))
@@ -1735,7 +1777,7 @@ async def click_pre_checkout(q: PreCheckoutQuery):
     else:
         pack = db.pack(cp["pack_id"])
         card = db.payment(cp["card_payment_id"]) if cp["card_payment_id"] else None
-        if not pack or pack["price"] != cp["price"]:
+        if cp["pack_id"] and (not pack or pack["price"] != cp["price"]):
             error = "Paket narxi o'zgargan yoki sotilmayapti. Qaytadan tanlang."
         elif card and card["status"] == "matched":
             error = "Bu buyurtma karta orqali allaqachon to'langan."
@@ -1750,6 +1792,11 @@ async def click_paid(msg: Message, bot: Bot):
     pay = msg.successful_payment
     uid = msg.from_user.id
     charge, provider = pay.telegram_payment_charge_id, pay.provider_payment_charge_id
+    if CLICK_TEST:  # no real money: write nothing, or it could later buy real goods
+        await msg.answer(f"🧪 Sinov to'lovi o'tdi ({som(pay.total_amount // 100)}). Haqiqiy pul "
+                         "olinmadi: balans o'zgarmaydi va tovar yuborilmaydi.",
+                         reply_markup=main_kb(uid))
+        return
     cp_id, nonce = _parse_click(pay.invoice_payload)
     price = pay.total_amount // 100
     res = (db.settle_click_payment(cp_id, nonce, uid, price, charge, provider)
@@ -1765,7 +1812,7 @@ async def click_paid(msg: Message, bot: Bot):
             + f"\nCLICK ID: <code>{esc(provider)}</code>\n"
             "Buyurtma yaratilmadi. CLICK kabinetidan qaytaring."))
         return
-    order_id, new = res
+    order_id, new = res  # for a top-up this is the top-up's id
     if not new:
         return
     if DP is not None:
@@ -1775,13 +1822,14 @@ async def click_paid(msg: Message, bot: Bot):
                 await ctx.clear()
         except Exception as e:
             logging.warning("Could not clear checkout of %s: %s", uid, e)
+    if not db.click_payment(cp_id)["pack_id"]:
+        await msg.answer(f"✅ Hisobingizga {som(price)} tushdi.\n"
+                         f"👛 Balans: {som(db.balance(uid))}", reply_markup=main_kb(uid))
+        await _to_admins(bot, f"🔵 CLICK bilan balans to'ldirildi: {som(price)} — id {uid}")
+        return
     o = db.order(order_id)
     pack = db.any_pack(o["pack_id"])
-    auto = bool(yp and pack and pack["yupay_sku_id"]) and not CLICK_TEST
-    if CLICK_TEST:
-        await msg.answer(f"🧪 Sinov to'lovi o'tdi: buyurtma <b>#{order_id}</b>. Haqiqiy pul "
-                         "olinmadi, tovar yuborilmaydi.", reply_markup=main_kb(uid))
-        return
+    auto = bool(yp and pack and pack["yupay_sku_id"])
     await msg.answer(
         f"✅ {som(price)} qabul qilindi! Buyurtma <b>#{order_id}</b> to'landi.\n"
         + (f"⚡ {item_word(pack).capitalize()} yuborilmoqda, 1–5 daqiqada tushadi."

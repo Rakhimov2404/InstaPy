@@ -202,6 +202,8 @@ class DB:
                 );
                 """
             )
+            if "topup_id" not in [r[1] for r in c.execute("PRAGMA table_info(click_payments)")]:
+                c.execute("ALTER TABLE click_payments ADD COLUMN topup_id INTEGER")
             if "stars" not in [r[1] for r in c.execute("PRAGMA table_info(packs)")]:
                 c.execute("ALTER TABLE packs ADD COLUMN stars INTEGER")  # manual Stars price
             c.execute("CREATE INDEX IF NOT EXISTS packs_game ON packs(active, game)")
@@ -868,13 +870,16 @@ class DB:
 
     def settle_click_payment(self, cp_id: int, nonce: str, user_id: int, price: int,
                              charge_id: str, provider_charge_id: str):
-        """Same contract as settle_star_payment: (order_id, new) or None on a mismatch."""
+        """Same contract as settle_star_payment: (order_id, new) or None on a mismatch.
+
+        pack_id 0 is a balance top-up: the id returned is then the top-up's."""
         now = int(time.time())
         conn = self._conn()
         conn.isolation_level = None
         try:
             conn.execute("BEGIN IMMEDIATE")
-            dup = conn.execute("SELECT order_id FROM click_payments WHERE charge_id = ?",
+            dup = conn.execute("SELECT COALESCE(order_id, topup_id) FROM click_payments "
+                               "WHERE charge_id = ?",
                                (charge_id,)).fetchone()
             if dup:
                 conn.execute("ROLLBACK")
@@ -892,22 +897,33 @@ class DB:
                     return None
                 conn.execute("UPDATE payments SET status = 'closed', updated_at = ? "
                              "WHERE id = ? AND status = 'waiting'", (now, cp["card_payment_id"]))
-            order_id = conn.execute(
-                """INSERT INTO orders (user_id, username, pack_id, pack_title, price, ff_id,
-                       receipt_file_id, status, created_at, updated_at, player_name, paid_with,
-                       extra)
-                   VALUES (?, ?, ?, ?, ?, ?, NULL, 'paid', ?, ?, ?, 'click', ?)""",
-                (cp["user_id"], cp["username"], cp["pack_id"], cp["pack_title"], cp["price"],
-                 cp["ff_id"], now, now, cp["player_name"], cp["extra"])).lastrowid
+            order_id = topup_id = None
+            if cp["pack_id"]:
+                order_id = conn.execute(
+                    """INSERT INTO orders (user_id, username, pack_id, pack_title, price, ff_id,
+                           receipt_file_id, status, created_at, updated_at, player_name, paid_with,
+                           extra)
+                       VALUES (?, ?, ?, ?, ?, ?, NULL, 'paid', ?, ?, ?, 'click', ?)""",
+                    (cp["user_id"], cp["username"], cp["pack_id"], cp["pack_title"], cp["price"],
+                     cp["ff_id"], now, now, cp["player_name"], cp["extra"])).lastrowid
+            else:
+                topup_id = conn.execute(
+                    "INSERT INTO topups (user_id, username, amount, receipt_file_id, status, "
+                    "created_at, updated_at) VALUES (?, ?, ?, NULL, 'approved', ?, ?)",
+                    (cp["user_id"], cp["username"], cp["price"], now, now)).lastrowid
+                conn.execute("INSERT INTO ledger (user_id, amount, kind, ref, created_at) "
+                             "VALUES (?, ?, 'topup', ?, ?)",
+                             (cp["user_id"], cp["price"], topup_id, now))
             conn.execute("UPDATE click_payments SET status = 'paid', charge_id = ?, "
-                         "provider_charge_id = ?, order_id = ?, updated_at = ? WHERE id = ?",
-                         (charge_id, provider_charge_id, order_id, now, cp_id))
+                         "provider_charge_id = ?, order_id = ?, topup_id = ?, updated_at = ? "
+                         "WHERE id = ?",
+                         (charge_id, provider_charge_id, order_id, topup_id, now, cp_id))
             for table in ("click_payments", "star_payments"):
                 conn.execute(f"UPDATE {table} SET status = 'expired', updated_at = ? "
                              "WHERE user_id = ? AND status = 'invoiced' AND pack_id = ? "
                              "AND ff_id = ?", (now, cp["user_id"], cp["pack_id"], cp["ff_id"]))
             conn.execute("COMMIT")
-            return order_id, True
+            return order_id or topup_id, True
         except Exception:
             conn.execute("ROLLBACK")
             raise
@@ -935,7 +951,10 @@ class DB:
                             paid_with AS method, status, created_at FROM orders
                        WHERE user_id = ? AND paid_with != 'stars'
                      UNION ALL
-                     SELECT 'topup', id, 'Balansni to''ldirish', amount, 'card', status,
+                     SELECT 'topup', id, 'Balansni to''ldirish', amount,
+                            CASE WHEN id IN (SELECT topup_id FROM click_payments
+                                             WHERE topup_id IS NOT NULL)
+                                 THEN 'click' ELSE 'card' END, status,
                             created_at FROM topups WHERE user_id = ?
                      UNION ALL
                      SELECT 'stars', order_id, pack_title, stars, 'stars', status, created_at
